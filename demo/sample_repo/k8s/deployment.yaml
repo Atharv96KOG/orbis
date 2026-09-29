@@ -1,0 +1,61 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: support-api
+spec:
+  replicas: 3
+  template:
+    spec:
+      containers:
+        - name: support-api
+          image: registry.internal/support-api:latest
+          command: ["uvicorn", "app.main:app"]
+          resources:
+            limits:
+              cpu: "1"
+              memory: "512Mi"
+          env:
+            - name: LLM_ENDPOINT
+              value: "http://inference-svc:8000"
+            - name: DATABASE_URL
+              value: "postgres://orders-db:5432/orders"
+          ports:
+            - containerPort: 8080
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: inference-svc
+spec:
+  replicas: 8
+  template:
+    spec:
+      containers:
+        - name: inference-svc
+          image: vllm/vllm-openai:latest
+          command: ["--model", "meta-llama/Llama-3-70b-instruct"]
+          resources:
+            limits:
+              cpu: "16"
+              memory: "128Gi"
+              nvidia.com/gpu: "1"
+          ports:
+            - containerPort: 8000
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: orders-db
+spec:
+  replicas: 1
+  template:
+    spec:
+      containers:
+        - name: orders-db
+          image: postgres:16
+          resources:
+            limits:
+              cpu: "2"
+              memory: "4Gi"
+          ports:
+            - containerPort: 5432
