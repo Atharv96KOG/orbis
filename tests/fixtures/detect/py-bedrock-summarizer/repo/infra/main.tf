@@ -1,0 +1,17 @@
+resource "aws_iam_role_policy" "invoke_bedrock" {
+  name = "invoke-bedrock"
+  role = aws_iam_role.summarizer.id
+  policy = jsonencode({
+    Version = "2012-10-17"
+    Statement = [{
+      Effect   = "Allow"
+      Action   = ["bedrock:InvokeModel"]
+      Resource = ["arn:aws:bedrock:us-east-1::foundation-model/anthropic.claude-3-haiku-20240307-v1:0"]
+    }]
+  })
+}
+
+resource "aws_iam_role" "summarizer" {
+  name               = "summarizer"
+  assume_role_policy = data.aws_iam_policy_document.lambda.json
+}

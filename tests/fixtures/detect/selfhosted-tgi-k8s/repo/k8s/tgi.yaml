@@ -1,0 +1,25 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: tgi
+  namespace: llm
+spec:
+  template:
+    spec:
+      containers:
+        - name: tgi
+          image: ghcr.io/huggingface/text-generation-inference:2.4.0
+          env:
+            - name: MODEL_ID
+              value: mistralai/Mistral-7B-Instruct-v0.3
+          resources:
+            limits:
+              nvidia.com/gpu: 1
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: tgi
+  namespace: llm
+spec:
+  ports: [{port: 80, targetPort: 80}]

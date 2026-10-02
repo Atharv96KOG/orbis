@@ -1,0 +1,90 @@
+"""
+Platform configuration, read from the environment.
+
+  ORBIS_DATABASE_URL     SQLAlchemy URL. Default sqlite:///orbis-data/orbis.db for
+                         local dev; Postgres in deployment, same models
+                         (postgresql+psycopg://user@host/orbis).
+  ORBIS_OBJECT_STORE     where artifacts go: a local directory (default
+                         orbis-data/objects). S3/MinIO arrive later.
+  ORBIS_CREDENTIAL_KEYS  comma-separated base64 32-byte keys that encrypt stored
+                         credentials. The first seals; every one opens (rotation).
+                         Needed only to store or use credentials.
+  ORBIS_SESSION_SECRET   signs login cookies. Default: random per process, so a
+                         restart signs everyone out; set it when running more than
+                         one API process.
+  ORBIS_WORKER           thread (default): run jobs in a thread of the API process;
+                         off: leave them to `python -m orbis.worker`.
+  ORBIS_AUTH             stub (default): one-click development sign-in, no real
+                         OAuth yet; off: sign-in disabled; local: no sign-in at all,
+                         every request is the one local user (orbis-serve, bound to
+                         127.0.0.1 only).
+  ORBIS_GRAPH_DIR        an orbis-connect output directory: / shows its identity graph.
+  ORBIS_PROJECT          the project the local server is for (orbis-serve sets it).
+  ORBIS_CODE_VERSION     the deployed build (image tag or git SHA) recorded on every
+                         stage run; default: package version + git commit.
+
+Repository access and scanning (M1):
+  ORBIS_GITHUB_APP_ID               the Orbis GitHub App's ID
+  ORBIS_GITHUB_APP_PRIVATE_KEY_FILE its private key (PEM), as a file: an env var would be
+                                    inherited by every child process, git and Semgrep included
+  ORBIS_GITHUB_API_URL              default https://api.github.com (GitHub Enterprise: its /api/v3)
+  ORBIS_SEMGREP                     the Semgrep binary; default `semgrep` on PATH
+  ORBIS_SCAN_DIR                    where scan workspaces are made; default the system temp dir
+"""
+from __future__ import annotations
+
+import os
+import secrets
+from collections.abc import Mapping
+from dataclasses import dataclass
+
+WORKER_MODES = ("thread", "off")
+AUTH_MODES = ("stub", "off", "local")
+
+
+class SettingsError(ValueError):
+    pass
+
+
+@dataclass(frozen=True)
+class Settings:
+    database_url: str = "sqlite:///orbis-data/orbis.db"
+    object_store: str = "orbis-data/objects"
+    credential_keys: tuple[str, ...] = ()
+    session_secret: str = ""
+    worker: str = "thread"
+    auth: str = "stub"
+    github_app_id: str | None = None
+    github_app_private_key_file: str | None = None
+    github_api_url: str = "https://api.github.com"
+    semgrep: str = "semgrep"
+    scan_dir: str | None = None
+    graph_dir: str | None = None
+    project: str | None = None
+
+    def __post_init__(self):
+        if self.worker not in WORKER_MODES:
+            raise SettingsError(f"ORBIS_WORKER must be one of {', '.join(WORKER_MODES)}, got {self.worker!r}")
+        if self.auth not in AUTH_MODES:
+            raise SettingsError(f"ORBIS_AUTH must be one of {', '.join(AUTH_MODES)}, got {self.auth!r}")
+        if not self.session_secret:
+            object.__setattr__(self, "session_secret", secrets.token_urlsafe(32))
+
+    @classmethod
+    def from_env(cls, env: Mapping[str, str] = os.environ) -> Settings:
+        defaults = cls.__dataclass_fields__
+        return cls(
+            database_url=env.get("ORBIS_DATABASE_URL") or defaults["database_url"].default,
+            object_store=env.get("ORBIS_OBJECT_STORE") or defaults["object_store"].default,
+            credential_keys=tuple(k.strip() for k in env.get("ORBIS_CREDENTIAL_KEYS", "").split(",") if k.strip()),
+            session_secret=env.get("ORBIS_SESSION_SECRET", ""),
+            worker=env.get("ORBIS_WORKER") or "thread",
+            auth=env.get("ORBIS_AUTH") or "stub",
+            github_app_id=env.get("ORBIS_GITHUB_APP_ID") or None,
+            github_app_private_key_file=env.get("ORBIS_GITHUB_APP_PRIVATE_KEY_FILE") or None,
+            github_api_url=env.get("ORBIS_GITHUB_API_URL") or defaults["github_api_url"].default,
+            semgrep=env.get("ORBIS_SEMGREP") or "semgrep",
+            scan_dir=env.get("ORBIS_SCAN_DIR") or None,
+            graph_dir=env.get("ORBIS_GRAPH_DIR") or None,
+            project=env.get("ORBIS_PROJECT") or None,
+        )

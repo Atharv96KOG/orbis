@@ -1,0 +1,14 @@
+services:
+  api:
+    build: .
+    environment:
+      OPENAI_BASE_URL: http://llm:8000/v1
+      OPENAI_API_KEY: not-needed
+      CHAT_MODEL: meta-llama/Llama-3.1-8B-Instruct
+  llm:
+    image: vllm/vllm-openai:v0.6.3
+    command: ["--model", "meta-llama/Llama-3.1-8B-Instruct", "--max-model-len", "8192"]
+    deploy:
+      resources:
+        reservations:
+          devices: [{driver: nvidia, count: 1, capabilities: [gpu]}]

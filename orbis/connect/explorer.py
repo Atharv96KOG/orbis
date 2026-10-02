@@ -37,10 +37,22 @@ def embed_json(data: Any) -> str:
             .replace("\u2028", "\\u2028").replace("\u2029", "\\u2029"))
 
 
-def render_explorer(data: dict[str, Any] | None) -> str:
-    """The explorer page, with `data` (JSON-ready: see explorer_payload) embedded, or empty if None."""
+OFFLINE_POLICY = "connect-src 'none'"
+
+
+def render_explorer(data: dict[str, Any] | None, *, served: bool = False) -> str:
+    """The explorer page, with `data` (JSON-ready: see explorer_payload) embedded, or empty if None.
+
+    served=True is the page the Orbis app serves (orbis/platform/app.py): titled "Orbis", and allowed to
+    talk to its own origin only, for the phases view. The file orbis-connect writes never fetches anything.
+    """
+    page = _template()
+    if served:
+        assert page.count(OFFLINE_POLICY) == 1
+        page = page.replace(OFFLINE_POLICY, "connect-src 'self'", 1)
+        page = page.replace("<title>Orbis graph explorer</title>", "<title>Orbis</title>", 1)
     # the data goes in last, so nothing in it can be mistaken for a placeholder
-    return _template().replace("__DATA__", "null" if data is None else embed_json(data), 1)
+    return page.replace("__DATA__", "null" if data is None else embed_json(data), 1)
 
 
 def explorer_payload(summary: dict[str, Any], entities: list[dict], relationships: list[dict]) -> dict[str, Any]:

@@ -1,0 +1,11 @@
+description: Raw HTTP to OpenAI and Anthropic through constants and an f-string; a weather API call that isn't an LLM.
+negative: false
+call_sites:
+- file: client/raw.py
+  line: 13
+  provider: openai
+  model: gpt-4o-mini
+- file: client/raw.py
+  line: 17
+  provider: anthropic
+  model: claude-3-5-haiku-latest

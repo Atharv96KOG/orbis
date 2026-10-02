@@ -1,0 +1,6 @@
+description: 'NEGATIVE: the OpenAI SDK with OPENAI_BASE_URL set in Kubernetes to a TGI service. Not frontier usage.'
+negative: true
+call_sites: []
+engines:
+- provider: tgi
+  model: mistralai/Mistral-7B-Instruct-v0.3

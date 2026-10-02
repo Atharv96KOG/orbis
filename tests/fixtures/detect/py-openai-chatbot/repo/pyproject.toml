@@ -1,0 +1,7 @@
+[project]
+name = "chatbot"
+version = "0.3.0"
+dependencies = [
+    "fastapi>=0.115",
+    "openai>=1.40",
+]

@@ -295,6 +295,14 @@ To build an explorer for an existing output directory (e.g. from before this
 existed): `python3 -m orbis.connect.explorer <output-dir>`. Without data the
 page offers to open a `graph/system_graph.json`.
 
+Served by the Orbis app (`./orbis-serve`, see `orbis/platform/README.md`), the
+same explorer is the whole UI at http://127.0.0.1:8008.
+- It leads with inference: the model calls Discovery found are overlaid on the
+  graph, in the orb's color.
+- It gains a **Phases** view beside Graph and List.
+
+The standalone file has neither and still works offline.
+
 ## What each connector collects
 
 | Connector | Collects | Relationships |

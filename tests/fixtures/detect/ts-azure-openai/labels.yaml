@@ -1,0 +1,7 @@
+description: Azure OpenAI from TypeScript; the deployment comes from Helm values and maps to its model in Terraform.
+negative: false
+call_sites:
+- file: services/assistant/src/assistant.ts
+  line: 11
+  provider: azure_openai
+  model: gpt-4o

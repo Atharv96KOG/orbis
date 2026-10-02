@@ -1,0 +1,7 @@
+description: Java service on anthropic-java; the model is set on a builder built before the call.
+negative: false
+call_sites:
+- file: src/main/java/com/acme/triage/Triage.java
+  line: 18
+  provider: anthropic
+  model: claude-3-5-haiku-latest

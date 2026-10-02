@@ -1,0 +1,10 @@
+#!/usr/bin/env python3
+"""orbis-serve entrypoint: discovery on this machine, then the one Orbis server. See orbis/serve.py."""
+import sys
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+
+from orbis.serve import main
+
+sys.exit(main())

@@ -1,0 +1,339 @@
+"""
+The M0 tables: org, user, project, stage_run, job, job_event, credential, audit_log.
+M1 adds repo_source, detection and detector_test_case (migration 0002).
+
+Later milestones add their own tables (price_observation, lock, ...) with their
+own migrations. Every column type here works on SQLite and Postgres;
+enums are stored as strings with a CHECK constraint.
+"""
+from __future__ import annotations
+
+import uuid
+from datetime import datetime
+from enum import StrEnum
+from typing import Any
+
+from sqlalchemy import (
+    JSON,
+    BigInteger,
+    Enum,
+    Float,
+    ForeignKey,
+    Index,
+    Integer,
+    LargeBinary,
+    String,
+    Text,
+    UniqueConstraint,
+    Uuid,
+    event,
+    text,
+)
+from sqlalchemy.orm import Mapped, mapped_column
+from sqlalchemy.types import TypeDecorator
+
+from orbis.detect.model import Layer
+from orbis.platform.db import Base, UTCDateTime, utcnow
+from orbis.platform.provenance import ProvenanceError, Value
+
+
+class Stage(StrEnum):
+    """A project's stages, in order; each gates the next (see orbis.platform.stages)."""
+    DISCOVERED = "discovered"
+    PROFILED = "profiled"
+    ROI_ASSESSED = "roi_assessed"
+    SHORTLISTED = "shortlisted"
+    LOCKED = "locked"
+    REGISTERED = "registered"
+    SIMULATED = "simulated"
+    CANARIED = "canaried"
+    MONITORED = "monitored"
+
+
+class RunStatus(StrEnum):
+    QUEUED = "queued"
+    RUNNING = "running"
+    SUCCEEDED = "succeeded"
+    FAILED = "failed"
+
+
+class JobStatus(StrEnum):
+    QUEUED = "queued"
+    RUNNING = "running"
+    SUCCEEDED = "succeeded"
+    FAILED = "failed"
+
+
+def _enum(cls: type[StrEnum], name: str) -> Enum:
+    return Enum(cls, name=name, native_enum=False, create_constraint=True, length=32,
+                values_callable=lambda e: [m.value for m in e])
+
+
+# SQLite autoincrements only an INTEGER primary key.
+_SERIAL = BigInteger().with_variant(Integer, "sqlite")
+
+
+class HeadlineValues(TypeDecorator):
+    """A JSON map of name -> provenance Value. A bare number (or anything else) is refused."""
+
+    impl = JSON
+    cache_ok = True
+
+    def process_bind_param(self, value, dialect):
+        if value is None:
+            return {}
+        out = {}
+        for name, v in value.items():
+            if not isinstance(v, Value):
+                raise ProvenanceError(f"headline {name!r} is a bare {type(v).__name__}, not a Value with provenance")
+            out[name] = v.to_dict()
+        return out
+
+    def process_result_value(self, value, dialect):
+        return {name: Value.from_dict(v) for name, v in (value or {}).items()}
+
+
+class Org(Base):
+    __tablename__ = "org"
+
+    id: Mapped[uuid.UUID] = mapped_column(Uuid, primary_key=True, default=uuid.uuid4)
+    name: Mapped[str] = mapped_column(String(200))
+    created_at: Mapped[datetime] = mapped_column(UTCDateTime, default=utcnow)
+
+
+class User(Base):
+    __tablename__ = "user"
+    __table_args__ = (UniqueConstraint("auth_provider", "auth_subject"),)
+
+    id: Mapped[uuid.UUID] = mapped_column(Uuid, primary_key=True, default=uuid.uuid4)
+    org_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("org.id"), index=True)
+    email: Mapped[str] = mapped_column(String(320))
+    name: Mapped[str] = mapped_column(String(200))
+    auth_provider: Mapped[str] = mapped_column(String(32))  # github | google
+    auth_subject: Mapped[str] = mapped_column(String(200))  # the provider's user id
+    created_at: Mapped[datetime] = mapped_column(UTCDateTime, default=utcnow)
+    last_login_at: Mapped[datetime | None] = mapped_column(UTCDateTime)
+
+
+class Project(Base):
+    __tablename__ = "project"
+    __table_args__ = (UniqueConstraint("org_id", "name"),)
+
+    id: Mapped[uuid.UUID] = mapped_column(Uuid, primary_key=True, default=uuid.uuid4)
+    org_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("org.id"), index=True)
+    name: Mapped[str] = mapped_column(String(200))
+    repo_url: Mapped[str | None] = mapped_column(String(500))
+    # The furthest stage with a current run, every stage before it current too; None before Discovered.
+    stage: Mapped[Stage | None] = mapped_column(_enum(Stage, "project_stage"))
+    created_at: Mapped[datetime] = mapped_column(UTCDateTime, default=utcnow)
+    updated_at: Mapped[datetime] = mapped_column(UTCDateTime, default=utcnow, onupdate=utcnow)
+
+
+class StageRun(Base):
+    """One run of one stage. Its inputs are fixed when it's created, so the run can be regenerated."""
+
+    __tablename__ = "stage_run"
+    __table_args__ = (
+        Index("ix_stage_run_project_stage", "project_id", "stage", "created_at"),
+        # at most one queued or running run per stage of a project
+        Index("uq_stage_run_active", "project_id", "stage", unique=True,
+              sqlite_where=text("status IN ('queued', 'running')"),
+              postgresql_where=text("status IN ('queued', 'running')")),
+    )
+
+    id: Mapped[uuid.UUID] = mapped_column(Uuid, primary_key=True, default=uuid.uuid4)
+    project_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("project.id"))
+    stage: Mapped[Stage] = mapped_column(_enum(Stage, "stage_run_stage"))
+    status: Mapped[RunStatus] = mapped_column(_enum(RunStatus, "stage_run_status"), default=RunStatus.QUEUED)
+
+    # inputs
+    commit_sha: Mapped[str | None] = mapped_column(String(64))  # the customer repo's commit
+    upstream_run_ids: Mapped[dict[str, str]] = mapped_column(JSON, default=dict)  # stage -> its current run then
+    snapshot_ids: Mapped[list[str]] = mapped_column(JSON, default=list)  # pricing/catalog snapshots read
+    code_version: Mapped[str] = mapped_column(String(100))  # the Orbis build that ran it
+
+    # outputs
+    artifacts: Mapped[list[str]] = mapped_column(JSON, default=list)  # object-store keys
+    headline: Mapped[dict[str, Value]] = mapped_column(HeadlineValues, default=dict)
+    error: Mapped[str | None] = mapped_column(Text)
+
+    # set when an upstream stage re-ran after this one: its inputs are no longer current
+    stale_at: Mapped[datetime | None] = mapped_column(UTCDateTime)
+    stale_reason: Mapped[str | None] = mapped_column(Text)
+
+    created_by: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("user.id"))
+    created_at: Mapped[datetime] = mapped_column(UTCDateTime, default=utcnow)
+    started_at: Mapped[datetime | None] = mapped_column(UTCDateTime)
+    finished_at: Mapped[datetime | None] = mapped_column(UTCDateTime)
+
+
+class Job(Base):
+    __tablename__ = "job"
+    __table_args__ = (Index("ix_job_status_run_after", "status", "run_after"),)
+
+    id: Mapped[uuid.UUID] = mapped_column(Uuid, primary_key=True, default=uuid.uuid4)
+    kind: Mapped[str] = mapped_column(String(100))  # the registered handler (orbis.platform.jobs)
+    payload: Mapped[dict[str, Any]] = mapped_column(JSON, default=dict)
+    status: Mapped[JobStatus] = mapped_column(_enum(JobStatus, "job_status"), default=JobStatus.QUEUED)
+    attempts: Mapped[int] = mapped_column(Integer, default=0)
+    max_attempts: Mapped[int] = mapped_column(Integer, default=3)
+    run_after: Mapped[datetime] = mapped_column(UTCDateTime, default=utcnow)
+    locked_by: Mapped[str | None] = mapped_column(String(200))  # the worker holding it
+    locked_until: Mapped[datetime | None] = mapped_column(UTCDateTime)  # its lease; renewed while it runs
+    result: Mapped[dict[str, Any] | None] = mapped_column(JSON)
+    error: Mapped[str | None] = mapped_column(Text)
+    project_id: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("project.id"), index=True)
+    stage_run_id: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("stage_run.id"), index=True)
+    created_at: Mapped[datetime] = mapped_column(UTCDateTime, default=utcnow)
+    started_at: Mapped[datetime | None] = mapped_column(UTCDateTime)
+    finished_at: Mapped[datetime | None] = mapped_column(UTCDateTime)
+
+
+class JobEvent(Base):
+    __tablename__ = "job_event"
+
+    id: Mapped[int] = mapped_column(_SERIAL, primary_key=True, autoincrement=True)
+    job_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("job.id"), index=True)
+    at: Mapped[datetime] = mapped_column(UTCDateTime, default=utcnow)
+    kind: Mapped[str] = mapped_column(String(32))  # queued | started | progress | retrying | succeeded | failed
+    message: Mapped[str] = mapped_column(Text, default="")
+    data: Mapped[dict[str, Any]] = mapped_column(JSON, default=dict)
+
+
+class Credential(Base):
+    """A customer credential. Only ciphertext is stored (see orbis.platform.credentials)."""
+
+    __tablename__ = "credential"
+    __table_args__ = (UniqueConstraint("org_id", "name"),)
+
+    id: Mapped[uuid.UUID] = mapped_column(Uuid, primary_key=True, default=uuid.uuid4)
+    org_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("org.id"), index=True)
+    project_id: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("project.id"))
+    kind: Mapped[str] = mapped_column(String(64))  # e.g. openai_admin_key, aws_role
+    name: Mapped[str] = mapped_column(String(200))
+    scopes: Mapped[list[str]] = mapped_column(JSON, default=list)  # the read-only scopes it was granted
+    key_id: Mapped[str] = mapped_column(String(16))  # fingerprint of the key that sealed it
+    ciphertext: Mapped[bytes] = mapped_column(LargeBinary)  # AES-GCM nonce + sealed secret
+    created_by: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("user.id"))
+    created_at: Mapped[datetime] = mapped_column(UTCDateTime, default=utcnow)
+    last_used_at: Mapped[datetime | None] = mapped_column(UTCDateTime)
+    revoked_at: Mapped[datetime | None] = mapped_column(UTCDateTime)
+
+
+class AuditLog(Base):
+    """Append-only: the ORM refuses to update or delete a row."""
+
+    __tablename__ = "audit_log"
+    __table_args__ = (Index("ix_audit_log_org_at", "org_id", "at"),)
+
+    id: Mapped[int] = mapped_column(_SERIAL, primary_key=True, autoincrement=True)
+    at: Mapped[datetime] = mapped_column(UTCDateTime, default=utcnow)
+    org_id: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("org.id"))
+    actor: Mapped[str] = mapped_column(String(200))  # user:<id>, worker:<id>, system
+    action: Mapped[str] = mapped_column(String(64))  # credential.use, credential.create, auth.login, ...
+    target_type: Mapped[str | None] = mapped_column(String(32))
+    target_id: Mapped[str | None] = mapped_column(String(64))
+    detail: Mapped[dict[str, Any]] = mapped_column(JSON, default=dict)  # never a secret
+
+
+@event.listens_for(AuditLog, "before_update")
+@event.listens_for(AuditLog, "before_delete")
+def _audit_log_is_append_only(_mapper, _connection, target):
+    raise PermissionError("audit_log is append-only")
+
+
+# --- M1: repository access and detection ------------------------------------------------
+
+class SourceKind(StrEnum):
+    GITHUB = "github"  # through the read-only Orbis GitHub App
+    ZIP = "zip"        # an uploaded archive
+
+
+class DetectionStatus(StrEnum):
+    PROPOSED = "proposed"    # what the detectors found, not yet reviewed
+    CONFIRMED = "confirmed"
+    CORRECTED = "corrected"  # right place, wrong provider, model or service
+    REJECTED = "rejected"    # not a real finding
+    ADDED = "added"          # a person added what the detectors missed
+
+
+class CorrectionAction(StrEnum):
+    CORRECTED = "corrected"
+    REJECTED = "rejected"
+    ADDED = "added"
+
+
+class RepoSource(Base):
+    """Where a project's code comes from. One per project; connecting another replaces it."""
+
+    __tablename__ = "repo_source"
+
+    id: Mapped[uuid.UUID] = mapped_column(Uuid, primary_key=True, default=uuid.uuid4)
+    project_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("project.id"), unique=True)
+    kind: Mapped[SourceKind] = mapped_column(_enum(SourceKind, "repo_source_kind"))
+    github_installation_id: Mapped[int | None] = mapped_column(BigInteger)
+    github_repository: Mapped[str | None] = mapped_column(String(200))  # owner/name
+    default_branch: Mapped[str | None] = mapped_column(String(200))
+    upload_key: Mapped[str | None] = mapped_column(String(500))  # object-store key of the uploaded zip
+    upload_sha256: Mapped[str | None] = mapped_column(String(64))
+    upload_size: Mapped[int | None] = mapped_column(BigInteger)
+    created_by: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("user.id"))
+    created_at: Mapped[datetime] = mapped_column(UTCDateTime, default=utcnow)
+    updated_at: Mapped[datetime] = mapped_column(UTCDateTime, default=utcnow, onupdate=utcnow)
+
+
+class Detection(Base):
+    """One finding of a Discovered run, and its review. The detector's fields never change; a correction is
+    recorded beside them, and `effective` is what a person settled on."""
+
+    __tablename__ = "detection"
+    __table_args__ = (Index("ix_detection_project_run", "project_id", "stage_run_id"),)
+
+    id: Mapped[uuid.UUID] = mapped_column(Uuid, primary_key=True, default=uuid.uuid4)
+    project_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("project.id"))
+    stage_run_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("stage_run.id"))
+    layer: Mapped[Layer] = mapped_column(_enum(Layer, "detection_layer"))
+    file: Mapped[str] = mapped_column(String(1000))
+    line: Mapped[int] = mapped_column(Integer)
+    provider: Mapped[str] = mapped_column(String(32))
+    model: Mapped[str | None] = mapped_column(String(200))  # None: unresolved
+    service: Mapped[str] = mapped_column(String(300))
+    evidence: Mapped[list[str]] = mapped_column(JSON, default=list)
+    confidence: Mapped[float] = mapped_column(Float)
+    detector_version: Mapped[str | None] = mapped_column(String(100))  # the ruleset that found it; None if added
+    status: Mapped[DetectionStatus] = mapped_column(_enum(DetectionStatus, "detection_status"),
+                                                    default=DetectionStatus.PROPOSED)
+    correction: Mapped[dict[str, Any] | None] = mapped_column(JSON)  # {provider, model, service} a person set
+    note: Mapped[str | None] = mapped_column(Text)
+    reviewed_by: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("user.id"))
+    reviewed_at: Mapped[datetime | None] = mapped_column(UTCDateTime)
+    created_at: Mapped[datetime] = mapped_column(UTCDateTime, default=utcnow)
+
+    @property
+    def effective(self) -> dict[str, Any]:
+        found = {"provider": self.provider, "model": self.model, "service": self.service}
+        return found | (self.correction or {})
+
+
+class DetectorTestCase(Base):
+    """A correction, kept as a regression case for the detectors: at file:line of the source snapshot, the
+    detector said `detected` and a person said `expected` (None: nothing should be detected there)."""
+
+    __tablename__ = "detector_test_case"
+
+    id: Mapped[uuid.UUID] = mapped_column(Uuid, primary_key=True, default=uuid.uuid4)
+    project_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("project.id"), index=True)
+    detection_id: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("detection.id"))
+    action: Mapped[CorrectionAction] = mapped_column(_enum(CorrectionAction, "detector_test_case_action"))
+    layer: Mapped[Layer] = mapped_column(_enum(Layer, "detector_test_case_layer"))
+    file: Mapped[str] = mapped_column(String(1000))
+    line: Mapped[int] = mapped_column(Integer)
+    expected: Mapped[dict[str, Any] | None] = mapped_column(JSON)
+    detected: Mapped[dict[str, Any] | None] = mapped_column(JSON)
+    snapshot_key: Mapped[str] = mapped_column(String(500))  # the scanned source, in the object store
+    snapshot_sha256: Mapped[str] = mapped_column(String(64))
+    commit_sha: Mapped[str | None] = mapped_column(String(64))
+    detector_version: Mapped[str | None] = mapped_column(String(100))
+    note: Mapped[str | None] = mapped_column(Text)
+    created_by: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("user.id"))
+    created_at: Mapped[datetime] = mapped_column(UTCDateTime, default=utcnow)

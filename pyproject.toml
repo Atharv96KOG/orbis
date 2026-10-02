@@ -19,24 +19,35 @@ dependencies = [
     "pyyaml>=6.0",
     "boto3>=1.36",
     "dockerfile-parse>=2.0",
+    # the M0 platform (orbis/platform)
+    "fastapi>=0.115",
+    "uvicorn>=0.32",
+    "sqlalchemy>=2.0",
+    "alembic>=1.14",
+    "cryptography>=44",
 ]
 
 [project.optional-dependencies]
-dev = ["pytest>=8.0", "ruff>=0.16"]
+dev = ["pytest>=8.0", "ruff>=0.16", "httpx2>=2.13"]  # httpx2: what FastAPI's TestClient uses
+postgres = ["psycopg[binary]>=3.2"]  # the platform's deployment database
 
 [project.scripts]
 orbis-connect = "orbis.connect.cli:main"
+orbis-serve = "orbis.serve:main"
 
 [tool.setuptools.packages.find]
 include = ["orbis*"]
 
 [tool.setuptools.package-data]
 "orbis.connect" = ["ui/*.html", "ui/*.css", "ui/*.js", "ui/fonts/*"]
+"orbis.platform" = ["migrations/*.py", "migrations/*.mako", "migrations/versions/*.py"]
+"orbis.detect" = ["rules/*.yaml", "rules/VERSION"]
 
 [tool.ruff]
 # Lint with ruff's defaults. demo/sample_repo is input data the twin parses
-# (a stand-in customer app), not project code.
-extend-exclude = ["demo/sample_repo"]
+# (a stand-in customer app), and tests/fixtures/detect holds the detectors'
+# labeled repos: neither is project code.
+extend-exclude = ["demo/sample_repo", "tests/fixtures/detect"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

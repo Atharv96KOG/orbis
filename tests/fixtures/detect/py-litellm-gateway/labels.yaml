@@ -1,0 +1,11 @@
+description: litellm with provider-prefixed models, plus one call to a self-hosted vLLM that must not count.
+negative: false
+call_sites:
+- file: gateway/router.py
+  line: 7
+  provider: anthropic
+  model: claude-3-5-haiku-20241022
+- file: gateway/router.py
+  line: 12
+  provider: openai
+  model: gpt-4o-mini
