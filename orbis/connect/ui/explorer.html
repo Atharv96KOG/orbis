@@ -67,6 +67,7 @@
     <div class="segmented" role="group" aria-label="View">
       <button type="button" id="view-graph" aria-pressed="true">Graph</button>
       <button type="button" id="view-list" aria-pressed="false">List</button>
+      <button type="button" id="view-phases" aria-pressed="false" hidden>Phases</button>
     </div>
     <button class="theme-switch" id="theme-toggle" type="button" role="switch" aria-checked="false"
             aria-label="Dark theme" title="Dark theme (T)">
@@ -87,6 +88,10 @@
 
 <main class="layout" id="layout">
   <aside class="rail" id="rail" aria-label="Run summary and filters">
+    <section class="rail-section" id="inference-section" aria-labelledby="inference-heading" hidden>
+      <h2 class="rail-heading" id="inference-heading">Inference</h2>
+      <div id="inference"></div>
+    </section>
     <section class="rail-section" aria-labelledby="run-heading">
       <h2 class="rail-heading" id="run-heading">This run</h2>
       <div id="run-summary"></div>
@@ -153,6 +158,8 @@
     </div>
   </section>
 
+  <section class="phases-view" id="phases-view" aria-label="Phases" hidden></section>
+
   <aside class="inspector" id="inspector" aria-labelledby="inspector-title" hidden>
     <div class="inspector-head">
       <p class="inspector-type" id="inspector-type"></p>
@@ -174,6 +181,7 @@
   <dl>
     <div><dt><kbd>/</kbd></dt><dd>Search</dd></div>
     <div><dt><kbd>G</kbd> <kbd>L</kbd></dt><dd>Graph or list view</dd></div>
+    <div class="served-only" hidden><dt><kbd>P</kbd></dt><dd>Phases</dd></div>
     <div><dt><kbd>F</kbd></dt><dd>Fit the graph to the view</dd></div>
     <div><dt><kbd>+</kbd> <kbd>&minus;</kbd></dt><dd>Zoom in or out</dd></div>
     <div><dt><kbd>T</kbd></dt><dd>Switch theme</dd></div>

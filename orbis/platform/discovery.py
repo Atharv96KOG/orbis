@@ -26,12 +26,22 @@ Every correction and addition is saved as a DetectorTestCase: the snapshot,
 file and line, what the detector said and what the person said.
 `python -m orbis.detect.eval --corrections` replays them.
 
+Local discovery (orbis-serve). discover_local() runs the same scan on a
+checkout on this machine, before the server starts. The run records the
+checkout's HEAD commit and its snapshot's SHA-256. If neither has changed
+since the current run (and Orbis hasn't either), that run is kept, so
+restarting the server doesn't mark later phases stale.
+
 Every installation token mint is audit-logged, in its own committed
 transaction, so the record survives whatever the job does next.
 """
 import hashlib
 import json
+import os
+import re
+import subprocess
 import uuid
+from collections.abc import Callable
 from pathlib import Path
 from typing import Annotated, Any
 
@@ -68,9 +78,11 @@ from orbis.platform.models import (
 )
 from orbis.platform.objectstore import ObjectStore, object_store, run_key
 from orbis.platform.settings import Settings
+from orbis.platform.version import code_version
 from orbis.platform.workspace import (
     MAX_UPLOAD_BYTES,
     SourceError,
+    _redact,
     check_zip,
     extract_zip,
     git_fetch,
@@ -212,26 +224,83 @@ def _discover(ctx: stages.StageContext) -> stages.StageResult:
                 raise SourceError("the upload changed after this run started")
             extract_zip(data, src)
             repo_name = project.name
+        artifacts = _scan_and_record(ctx.session, ctx.store, project, run, src, repo_name, ctx.job.event)
+    return stages.StageResult(artifacts=artifacts)
 
-        archive, digest = snapshot(src)
-        snapshot_key = run_key(project.id, run.id, SNAPSHOT)
-        ctx.store.put(snapshot_key, archive)
-        ctx.job.event(f"snapshot of {len(snapshot_files(archive))} files", sha256=digest)
 
-        result = scan(src, repo_name=repo_name, semgrep_binary=_config["semgrep"])
-        detections_key = run_key(project.id, run.id, DETECTIONS)
-        ctx.store.put(detections_key, json.dumps(
-            result.to_dict() | {"commit_sha": run.commit_sha, "snapshot_sha256": digest}, indent=2).encode())
+def _scan_and_record(session: Session, store: ObjectStore, project: Project, run: StageRun, src: Path,
+                     repo_name: str, note: Callable[..., None]) -> list[str]:
+    """Snapshot `src`, scan it, and record what was found: the run's artifacts."""
+    archive, digest = snapshot(src)
+    snapshot_key = run_key(project.id, run.id, SNAPSHOT)
+    store.put(snapshot_key, archive)
+    note(f"snapshot of {len(snapshot_files(archive))} files", sha256=digest)
 
+    result = scan(src, repo_name=repo_name, semgrep_binary=_config["semgrep"])
+    detections_key = run_key(project.id, run.id, DETECTIONS)
+    store.put(detections_key, json.dumps(
+        result.to_dict() | {"commit_sha": run.commit_sha, "snapshot_sha256": digest}, indent=2).encode())
     for f in result.findings:
-        ctx.session.add(Detection(
+        session.add(Detection(
             id=uuid.uuid4(), project_id=project.id, stage_run_id=run.id, layer=f.layer, file=f.file, line=f.line,
             provider=f.provider.value, model=f.model, service=f.service, evidence=list(f.evidence),
             confidence=f.confidence, detector_version=result.ruleset_version, status=DetectionStatus.PROPOSED))
     frontier = sum(1 for f in result.findings if f.layer is Layer.CALL_SITE and f.frontier)
-    ctx.job.event(f"{len(result.findings)} findings, {frontier} frontier call sites, "
-                  f"in {len(result.by_service())} services", ruleset=result.ruleset_version)
-    return stages.StageResult(artifacts=[snapshot_key, detections_key])
+    note(f"{len(result.findings)} findings, {frontier} frontier call sites, in {len(result.by_service())} services",
+         ruleset=result.ruleset_version)
+    return [snapshot_key, detections_key]
+
+
+# --- local discovery (orbis-serve) ------------------------------------------------------
+
+def _git_head(root: Path) -> str | None:
+    """The checkout's HEAD commit, if it's a git checkout (read with git, nothing of the repo's run)."""
+    env = {"PATH": os.environ.get("PATH", "/usr/bin:/bin"), "HOME": str(root), "GIT_CONFIG_NOSYSTEM": "1",
+           "GIT_CONFIG_GLOBAL": os.devnull, "GIT_TERMINAL_PROMPT": "0", "LANG": "C"}
+    try:
+        done = subprocess.run(["git", "-c", "core.fsmonitor=false", "-C", str(root), "rev-parse", "HEAD"],
+                              capture_output=True, text=True, timeout=10, env=env, check=False)
+    except (OSError, subprocess.SubprocessError):
+        return None
+    sha = done.stdout.strip()
+    return sha if done.returncode == 0 and re.fullmatch(r"[0-9a-f]{40}(?:[0-9a-f]{24})?", sha) else None
+
+
+def discover_local(session: Session, store: ObjectStore, project: Project, root: Path, *, user: User,
+                   repo_name: str, note: Callable[..., None] = lambda *a, **k: None) -> tuple[StageRun, bool]:
+    """Run Discovered on a local checkout, now. (the run, True if the current run was kept as it is)
+
+    The checkout is snapshotted and the snapshot scanned in a fresh workspace, exactly as for a clone. A failure
+    is recorded on the run (status failed) rather than raised. Commits as it goes, so the run's progress is
+    visible to the server.
+    """
+    root = Path(root).resolve()
+    archive, digest = snapshot(root)
+    snapshot_id, commit = f"local:{digest}", _git_head(root)
+    current = stages.current_run(session, project.id, Stage.DISCOVERED)
+    if current and snapshot_id in current.snapshot_ids and current.commit_sha == commit \
+            and current.code_version == code_version():
+        return current, True
+    leftover = stages.active_run(session, project.id, Stage.DISCOVERED)
+    if leftover:  # an inline run whose server stopped mid-scan
+        stages.fail_run(session, leftover, "interrupted: the server stopped before this discovery finished")
+        session.commit()
+    run = stages.start_run(session, project, Stage.DISCOVERED, commit_sha=commit, snapshot_ids=[snapshot_id],
+                           created_by=user.id, inline=True)
+    stages.mark_running(run)
+    session.commit()
+    try:
+        with workspace(_config["scan_dir"]) as scratch:
+            src = scratch / "src"
+            extract_zip(archive, src)
+            artifacts = _scan_and_record(session, store, project, run, src, repo_name, note)
+        stages.complete_run(session, run, artifacts=artifacts)
+    except Exception as e:  # noqa: BLE001 -- any failure is the run's outcome, reported on the phases page
+        session.rollback()
+        run = session.get(StageRun, run.id)
+        stages.fail_run(session, run, _redact(f"{type(e).__name__}: {e}"))
+    session.commit()
+    return run, False
 
 
 # --- review -------------------------------------------------------------------------

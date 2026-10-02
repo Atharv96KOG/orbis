@@ -115,8 +115,12 @@ def blocker(session: Session, project_id: uuid.UUID, stage: Stage) -> str | None
 # --- transitions --------------------------------------------------------------------
 
 def start_run(session: Session, project: Project, stage: Stage | str, *, commit_sha: str | None = None,
-              snapshot_ids: Iterable[str] = (), created_by: uuid.UUID | None = None) -> StageRun:
+              snapshot_ids: Iterable[str] = (), created_by: uuid.UUID | None = None,
+              inline: bool = False) -> StageRun:
     """Record a new run of `stage` with its inputs, and enqueue the job that runs it.
+
+    inline=True: the caller runs it itself, right away (orbis-serve's local discovery). No job is queued and no
+    preparer runs; the caller passes the inputs, then calls mark_running and complete_run or fail_run.
 
     Raises StageNotReady if the stage can't start. On losing a race to start the same stage, the session is
     rolled back.
@@ -126,7 +130,7 @@ def start_run(session: Session, project: Project, stage: Stage | str, *, commit_
     if reason:
         raise StageNotReady(reason)
     snapshot_ids = list(snapshot_ids)
-    if stage in PREPARERS:
+    if stage in PREPARERS and not inline:
         commit_sha, extra = PREPARERS[stage](session, project, commit_sha)
         snapshot_ids += extra
     upstream_runs = {before: current_run(session, project.id, before) for before in upstream(stage)}
@@ -156,8 +160,9 @@ def start_run(session: Session, project: Project, stage: Stage | str, *, commit_
     except IntegrityError:
         session.rollback()
         raise StageNotReady(f"{LABELS[stage]} is already queued or running") from None
-    jobs.enqueue(session, STAGE_JOB, {"stage_run_id": str(run.id)}, project_id=project.id, stage_run_id=run.id,
-                 max_attempts=1)  # a stage re-runs when someone asks, not on its own
+    if not inline:
+        jobs.enqueue(session, STAGE_JOB, {"stage_run_id": str(run.id)}, project_id=project.id, stage_run_id=run.id,
+                     max_attempts=1)  # a stage re-runs when someone asks, not on its own
     return run
 
 

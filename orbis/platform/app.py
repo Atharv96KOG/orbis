@@ -1,18 +1,30 @@
 """
-The Orbis web app: the JSON API under /api, sign-in under /auth, and the web
-shell (project list, project page with the stage rail) at /.
+The Orbis web app, one server and one page:
+
+  /           the identity graph explorer, rendered from the orbis-connect output
+              in ORBIS_GRAPH_DIR. Inference leads it: the model calls Discovery
+              found are overlaid on the graph (orbis/platform/inference.py). Its
+              Phases view (/#view=phases) is where the phases after discovery run.
+  /api        the JSON API (every route needs a user, and sees only their org)
+  /auth       sign-in (the stub), unless ORBIS_AUTH=local
+
+orbis-serve (orbis/serve.py) runs discovery locally, then this app on
+127.0.0.1:8008 with ORBIS_AUTH=local. Run on its own:
 
   alembic upgrade head
   uvicorn --factory orbis.platform.app:create_app
 
 With ORBIS_WORKER=thread (the default) jobs run in a thread of this process;
-with ORBIS_WORKER=off, run `python -m orbis.worker` beside it. Every /api route
-needs a signed-in user and only sees that user's org.
+with ORBIS_WORKER=off, run `python -m orbis.worker` beside it.
+
+With ORBIS_AUTH=local there is no sign-in, so the app protects itself the way
+a local tool must. It answers only to a loopback Host header, which defeats DNS
+rebinding, and it refuses a write whose Origin is another site.
 """
 # No `from __future__ import annotations` here: FastAPI resolves the dependency
 # aliases defined inside create_app() (DB, CurrentUser) from live annotations.
+import json
 import logging
-import re
 import uuid
 from collections.abc import Iterator
 from contextlib import asynccontextmanager
@@ -20,14 +32,18 @@ from pathlib import Path
 from typing import Annotated, Any
 
 from fastapi import Depends, FastAPI, HTTPException, Request, Response
-from fastapi.responses import FileResponse, HTMLResponse, RedirectResponse
+from fastapi.responses import (
+    HTMLResponse,
+    PlainTextResponse,
+    RedirectResponse,
+)
 from pydantic import BaseModel, Field, SecretStr, field_validator
 from sqlalchemy import inspect, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
-import orbis.connect
-from orbis.platform import auth, credentials, discovery, stages
+from orbis.connect import explorer
+from orbis.platform import auth, credentials, discovery, inference, stages
 from orbis.platform.audit import user_actor
 from orbis.platform.db import make_engine, session_factory
 from orbis.platform.jobs import start_thread_worker
@@ -46,19 +62,35 @@ from orbis.platform.settings import Settings
 
 log = logging.getLogger("orbis.app")
 
-WEB = Path(__file__).resolve().parent / "web"
-CONNECT_UI = Path(orbis.connect.__file__).resolve().parent / "ui"
-SHELL_CSP = ("default-src 'none'; script-src 'self'; style-src 'self'; font-src 'self'; img-src 'self' data:; "
-             "connect-src 'self'; form-action 'self'; base-uri 'none'; frame-ancestors 'none'")
-SHELL_HEADERS = {"Content-Security-Policy": SHELL_CSP, "X-Content-Type-Options": "nosniff",
-                 "Referrer-Policy": "same-origin", "Cache-Control": "no-store"}
+# The page's own policy is in its <meta>; frame-ancestors only works as a header.
+PAGE_HEADERS = {"Content-Security-Policy": "frame-ancestors 'none'", "X-Content-Type-Options": "nosniff",
+                "Referrer-Policy": "same-origin", "Cache-Control": "no-store"}
+LOOPBACK = {"127.0.0.1", "localhost", "[::1]"}
+SAFE_METHODS = {"GET", "HEAD", "OPTIONS"}
 
 
-def _shell_html() -> str:
-    """index.html with the Orbis logo symbols the graph explorer already carries."""
-    explorer = (CONNECT_UI / "explorer.html").read_text()
-    match = re.search(r'<svg class="sprite"[^>]*>\s*<defs>(.*?)</defs>', explorer, re.DOTALL)
-    return (WEB / "index.html").read_text().replace("<!--__LOGO__-->", match.group(1) if match else "", 1)
+def _hostname(host_header: str) -> str:
+    """The host of a Host header: "127.0.0.1:8008" -> "127.0.0.1", "[::1]:8008" -> "[::1]"."""
+    if host_header.startswith("["):
+        return host_header.split("]", 1)[0] + "]"
+    return host_header.rsplit(":", 1)[0]
+
+
+def read_graph(graph_dir: str | None) -> tuple[dict, list, list] | None:
+    """(summary, entities, relationships) from an orbis-connect output directory, if it holds a graph."""
+    if not graph_dir:
+        return None
+    out = Path(graph_dir)
+    try:
+        return (json.loads((out / "reports" / "summary.json").read_text()),
+                json.loads((out / "graph" / "entities.json").read_text()),
+                json.loads((out / "graph" / "relationships.json").read_text()))
+    except FileNotFoundError:
+        return None
+
+
+EMPTY_GRAPH = {"generated_at": None, "status": None, "failed_connectors": [], "connectors": [], "entities": [],
+               "relationships": [], "candidates": [], "unresolved": []}
 
 
 # --- request and response shapes ----------------------------------------------------
@@ -119,7 +151,8 @@ def run_json(r: StageRun) -> dict[str, Any]:
 
 def stage_json(v: stages.StageView) -> dict[str, Any]:
     return {"stage": v.stage.value, "label": v.label, "status": v.status, "can_start": v.can_start,
-            "reason": v.reason, "current_run_id": str(v.current_run.id) if v.current_run else None,
+            "reason": v.reason, "available": v.stage in stages.EXECUTORS,  # False until its milestone lands
+            "current_run_id": str(v.current_run.id) if v.current_run else None,
             "latest_run": run_json(v.latest_run) if v.latest_run else None}
 
 
@@ -145,6 +178,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             raise RuntimeError(f"the database at {engine.url!r} has no Orbis tables: run `alembic upgrade head` first")
         if settings.auth == "stub":
             log.warning("ORBIS_AUTH=stub: anyone who can reach this server can sign in")
+        if settings.auth == "local":
+            log.info("ORBIS_AUTH=local: no sign-in; answering 127.0.0.1 and localhost only")
         worker = start_thread_worker(sessions, store=store) if settings.worker == "thread" else None
         try:
             yield
@@ -155,7 +190,17 @@ def create_app(settings: Settings | None = None) -> FastAPI:
 
     app = FastAPI(title="Orbis", lifespan=lifespan)
     app.state.settings, app.state.engine, app.state.sessions, app.state.store = settings, engine, sessions, store
-    shell = _shell_html()
+
+    if settings.auth == "local":
+        @app.middleware("http")
+        async def local_only(request: Request, call_next):
+            host = request.headers.get("host", "")
+            if _hostname(host) not in LOOPBACK:
+                return PlainTextResponse("Orbis's local server answers only on 127.0.0.1 and localhost", 403)
+            origin = request.headers.get("origin")
+            if request.method not in SAFE_METHODS and origin and origin not in (f"http://{host}", f"https://{host}"):
+                return PlainTextResponse("Requests from another site can't change anything here", 403)
+            return await call_next(request)
 
     def db() -> Iterator[Session]:
         with sessions() as session:
@@ -164,6 +209,10 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     DB = Annotated[Session, Depends(db)]
 
     def current_user(request: Request, session: DB) -> User:
+        if settings.auth == "local":
+            user = auth.local_user(session)
+            session.commit()
+            return user
         user_id = auth.read_session(settings.session_secret, request.cookies.get(auth.COOKIE))
         user = session.get(User, user_id) if user_id else None
         if user is None:
@@ -171,6 +220,15 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         return user
 
     CurrentUser = Annotated[User, Depends(current_user)]
+
+    def page_project(session: Session, user: User) -> Project | None:
+        """The project the page is about: the one this server is for (orbis-serve), else the user's newest."""
+        query = select(Project).where(Project.org_id == user.org_id).order_by(Project.updated_at.desc())
+        if settings.project:
+            named = session.scalars(query.where(Project.name == settings.project)).first()
+            if named:
+                return named
+        return session.scalars(query).first()
 
     def own_project(session: Session, user: User, project_id: uuid.UUID) -> Project:
         project = session.get(Project, project_id)
@@ -301,20 +359,31 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     # --- the web shell ----------------------------------------------------------
 
     @app.get("/", include_in_schema=False)
-    def index():
-        return HTMLResponse(shell, headers=SHELL_HEADERS)
+    def page(request: Request, session: DB):
+        try:
+            user = current_user(request, session)
+        except HTTPException:
+            if settings.auth == "stub":
+                return RedirectResponse(f"/auth/login/{next(iter(auth.PROVIDERS))}", status_code=303)
+            return PlainTextResponse("Sign-in is turned off (ORBIS_AUTH=off)", 401)
+        project = page_project(session, user)
+        graph = read_graph(settings.graph_dir)
+        payload = dict(EMPTY_GRAPH)
+        if graph:
+            summary, entities, relationships = graph
+            payload = explorer.explorer_payload(summary, entities, relationships)
+            if project:
+                detections, seen_at = inference.call_sites(session, project)
+                extra = inference.overlay(entities, relationships, detections, seen_at)
+                payload["entities"] = [*entities, *extra["entities"]]
+                payload["relationships"] = [*relationships, *extra["relationships"]]
+                payload["inference"] = extra["inference"]
+        payload["app"] = {"phases": True, "project": project_json(project) if project else None}
+        return HTMLResponse(explorer.render_explorer(payload, served=True), headers=PAGE_HEADERS)
 
-    @app.get("/app.css", include_in_schema=False)
-    def app_css():
-        return FileResponse(WEB / "app.css", media_type="text/css", headers=SHELL_HEADERS)
-
-    @app.get("/app.js", include_in_schema=False)
-    def app_js():
-        return FileResponse(WEB / "app.js", media_type="text/javascript", headers=SHELL_HEADERS)
-
-    @app.get("/fonts/instrument-sans.woff2", include_in_schema=False)
-    def font():
-        return FileResponse(CONNECT_UI / "fonts" / "InstrumentSans-latin.woff2", media_type="font/woff2",
-                            headers={"Cache-Control": "max-age=86400"})
+    @app.get("/phases", include_in_schema=False)
+    @app.get("/phases/{project_id}", include_in_schema=False)
+    def phases(project_id: str | None = None):  # the phases are a view of the one page now
+        return RedirectResponse("/#view=phases", status_code=302)
 
     return app

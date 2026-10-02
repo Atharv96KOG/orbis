@@ -1,4 +1,5 @@
 """Tests for orbis.platform.app -- stub sign-in, the project and stage API, credentials, and the web shell."""
+import json
 import uuid
 
 import pytest
@@ -180,15 +181,24 @@ def test_storing_a_credential_needs_a_key(tmp_path, app_settings):
 
 # --- the web shell ----------------------------------------------------------------
 
-def test_the_shell_is_served_with_the_logo_and_a_strict_policy(client):
-    page = client.get("/")
+def test_the_one_page_is_the_explorer_titled_orbis_and_talking_only_to_itself(signed_in):
+    page = signed_in.get("/")
     assert page.status_code == 200
-    assert 'id="enso-ring"' in page.text and 'id="orb-gradient"' in page.text and "__LOGO__" not in page.text
-    assert "script-src 'self'" in page.headers["content-security-policy"]
-    assert "frame-ancestors 'none'" in page.headers["content-security-policy"]
-    for path, kind in (("/app.js", "javascript"), ("/app.css", "css"), ("/fonts/instrument-sans.woff2", "woff2")):
-        response = client.get(path)
-        assert response.status_code == 200 and kind in response.headers["content-type"]
+    assert "<title>Orbis</title>" in page.text and 'id="enso-ring"' in page.text and 'id="view-phases"' in page.text
+    assert "connect-src 'self'" in page.text and "connect-src 'none'" not in page.text
+    assert page.headers["content-security-policy"] == "frame-ancestors 'none'"
+    data = json.loads(page.text.split('id="orbis-data">', 1)[1].split("</script>", 1)[0])
+    assert data["app"] == {"phases": True, "project": None} and data["entities"] == []
+    for path in ("/phases", f"/phases/{uuid.uuid4()}"):  # the phases are a view of the page now
+        moved = signed_in.get(path, follow_redirects=False)
+        assert moved.status_code == 302 and moved.headers["location"] == "/#view=phases"
+
+
+def test_the_page_needs_a_session_outside_local_mode(client, tmp_path):
+    response = client.get("/", follow_redirects=False)
+    assert response.status_code == 303 and response.headers["location"] == "/auth/login/github"
+    with TestClient(create_app(settings(tmp_path, auth="off"))) as c:
+        assert c.get("/").status_code == 401
 
 
 # --- startup ----------------------------------------------------------------------

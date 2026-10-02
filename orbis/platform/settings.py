@@ -15,7 +15,11 @@ Platform configuration, read from the environment.
   ORBIS_WORKER           thread (default): run jobs in a thread of the API process;
                          off: leave them to `python -m orbis.worker`.
   ORBIS_AUTH             stub (default): one-click development sign-in, no real
-                         OAuth yet; off: sign-in disabled.
+                         OAuth yet; off: sign-in disabled; local: no sign-in at all,
+                         every request is the one local user (orbis-serve, bound to
+                         127.0.0.1 only).
+  ORBIS_GRAPH_DIR        an orbis-connect output directory: / shows its identity graph.
+  ORBIS_PROJECT          the project the local server is for (orbis-serve sets it).
   ORBIS_CODE_VERSION     the deployed build (image tag or git SHA) recorded on every
                          stage run; default: package version + git commit.
 
@@ -35,7 +39,7 @@ from collections.abc import Mapping
 from dataclasses import dataclass
 
 WORKER_MODES = ("thread", "off")
-AUTH_MODES = ("stub", "off")
+AUTH_MODES = ("stub", "off", "local")
 
 
 class SettingsError(ValueError):
@@ -55,6 +59,8 @@ class Settings:
     github_api_url: str = "https://api.github.com"
     semgrep: str = "semgrep"
     scan_dir: str | None = None
+    graph_dir: str | None = None
+    project: str | None = None
 
     def __post_init__(self):
         if self.worker not in WORKER_MODES:
@@ -79,4 +85,6 @@ class Settings:
             github_api_url=env.get("ORBIS_GITHUB_API_URL") or defaults["github_api_url"].default,
             semgrep=env.get("ORBIS_SEMGREP") or "semgrep",
             scan_dir=env.get("ORBIS_SCAN_DIR") or None,
+            graph_dir=env.get("ORBIS_GRAPH_DIR") or None,
+            project=env.get("ORBIS_PROJECT") or None,
         )

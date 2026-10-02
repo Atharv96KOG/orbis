@@ -28,6 +28,10 @@
   - the eval harness: 13 labeled fixture repos (3 negative), scoring 100%
     recall, precision and model resolution
   
+  Run it all with `./orbis-serve --config orbis-connect.yaml`. That runs
+  discovery locally, then one server on 8008: the identity graph at `/`, and
+  the phases after discovery at `/phases`.
+
   Next in M1:
   - SCIP resolution for cross-file clients
   - growing the fixture set toward the plan's 50 open-source repos

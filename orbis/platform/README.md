@@ -6,21 +6,42 @@ migrations, a DB-backed job queue, the provenance `Value`, the project stage
 state machine, encrypted credentials with an audit log, an object store, and a
 web shell with the project list and the stage rail.
 
-## Run it locally
+## Run it locally: one server, on 8008
 
 ```sh
-pip install -r requirements.txt
-alembic upgrade head                                 # creates orbis-data/orbis.db
-uvicorn --factory orbis.platform.app:create_app      # http://127.0.0.1:8000
+pip install -r requirements.txt          # plus Semgrep: brew install semgrep
+GITHUB_TOKEN="$(gh auth token)" ./orbis-serve --config orbis-connect.yaml
 ```
 
-Sign in with the stub ("Continue with GitHub" or "Continue with Google"). There's
-no password and no real OAuth yet. Jobs run in a thread of the API process.
+`orbis-serve` (`orbis/serve.py`) runs discovery on this machine first, then
+starts the one Orbis server on http://127.0.0.1:8008.
 
-Starting a stage records a run and queues its job. Discovered (M1) scans the
-project's repository: connect one first (below). Later stages have no executor
-until their milestones, so a started run of one fails and says so. Discovered
-needs the Semgrep CLI: `brew install semgrep` or `pipx install semgrep`.
+1. **Discovery.**
+   - orbis-connect maps the system (AWS, Terraform, GitHub and the repo's
+     twin) into the identity graph.
+   - `orbis.detect` finds the frontier model API calls in the repository's
+     local checkout: `--repo`, else `connectors.twin.root`.
+   - The result is recorded as the project's Discovered run. When nothing has
+     changed (same commit, same files, same Orbis), the run is kept, so a
+     restart doesn't stale the later phases.
+2. **The server.** It serves one page: the identity graph explorer.
+   - **Inference leads the graph** (`inference.py`). Each model call Discovery
+     found becomes an endpoint node ("OpenAI API") and a CALLS edge from the
+     code that makes it, carrying the model and file:line. That call path,
+     with the services that run it, wears the orb's color. The view opens
+     framed on it, and an Inference section heads the side panel.
+   - **Phases** is the third view beside Graph and List, at `/#view=phases`,
+     with the same header, logo, theme switch and controls. The phases after
+     discovery are run there, in the server's worker thread.
+   - A phase whose milestone hasn't landed shows "Not built yet" and can't
+     be run.
+
+It serves on loopback only, with no sign-in (`ORBIS_AUTH=local`). It answers
+only to a loopback Host header and refuses writes from other sites, so
+neither another site nor DNS rebinding can drive it.
+
+The app also runs on its own, with the stub sign-in:
+`alembic upgrade head`, then `uvicorn --factory orbis.platform.app:create_app`.
 
 ## Configuration
 
@@ -33,7 +54,9 @@ All configuration is environment variables; the full list is in `settings.py`.
 | `ORBIS_CREDENTIAL_KEYS` | none | base64 32-byte keys, comma-separated; the first seals. Needed to store or use credentials |
 | `ORBIS_SESSION_SECRET` | random per process | signs login cookies; set it for more than one API process |
 | `ORBIS_WORKER` | `thread` | `off` leaves jobs to `python -m orbis.worker` |
-| `ORBIS_AUTH` | `stub` | `off` disables sign-in. The stub signs in whoever asks |
+| `ORBIS_AUTH` | `stub` | `off` disables sign-in. The stub signs in whoever asks. `local` (orbis-serve): no sign-in, loopback only |
+| `ORBIS_GRAPH_DIR` | none | an orbis-connect output directory; `/` shows its identity graph |
+| `ORBIS_PROJECT` | none | the project the page is about (orbis-serve sets it) |
 | `ORBIS_CODE_VERSION` | package version + git commit | the build recorded on every stage run |
 | `ORBIS_GITHUB_APP_ID` | none | the Orbis GitHub App, for repository access |
 | `ORBIS_GITHUB_APP_PRIVATE_KEY_FILE` | none | its private key, as a PEM file (an env var would leak to git and Semgrep) |

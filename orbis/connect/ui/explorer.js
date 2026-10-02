@@ -2,6 +2,12 @@
  * Orbis graph explorer. No dependencies, no network: the graph arrives inline
  * (written by orbis-connect) or from a file the user opens.
  *
+ * Served by the Orbis app, the same page leads with inference and adds the
+ * Phases view. The model calls Discovery found come in the payload: endpoint
+ * nodes, CALLS edges, and the inference path, which wear the orb's color. The
+ * view opens on them. Phases talk to the app's API, the only network this page
+ * ever uses, and only when it's served.
+ *
  * Every string that comes from the graph is inserted with textContent or as a
  * DOM node, never as HTML.
  */
@@ -35,7 +41,7 @@
       else if (k.startsWith("on")) node.addEventListener(k.slice(2), v);
       else node.setAttribute(k, v === true ? "" : String(v));
     }
-    for (const c of children.flat()) {
+    for (const c of children.flat(Infinity)) {
       if (c === null || c === undefined || c === false) continue;
       node.append(c instanceof Node ? c : String(c));
     }
@@ -58,6 +64,7 @@
   // Entity-type glyphs on a 16x16 grid. Shared by the canvas (Path2D) and the DOM (SVG),
   // so the legend always matches the graph. Type is never carried by color alone.
   const GLYPHS = {
+    inference: "M8 1.8 9.6 6.4 14.2 8 9.6 9.6 8 14.2 6.4 9.6 1.8 8 6.4 6.4Z",
     cloud: "M8 2.5a5.5 5.5 0 1 1 0 11a5.5 5.5 0 1 1 0-11ZM8 5.6a2.4 2.4 0 1 1 0 4.8a2.4 2.4 0 1 1 0-4.8Z",
     network: "M8 2 13.2 5v6L8 14 2.8 11V5Z",
     compute: "M3.8 3.8h8.4v8.4H3.8ZM6.2 1.8v2M9.8 1.8v2M6.2 12.2v2M9.8 12.2v2",
@@ -72,7 +79,7 @@
     unknown: "M8 5.5a2.5 2.5 0 1 1 0 5a2.5 2.5 0 1 1 0-5Z",
   };
   const TYPE_LABELS = {
-    cloud: "Cloud", network: "Network", compute: "Compute", container: "Container", database: "Database",
+    inference: "Inference endpoint", cloud: "Cloud", network: "Network", compute: "Compute", container: "Container", database: "Database",
     storage: "Storage", messaging: "Messaging", application: "Application", source: "Source code",
     identity: "Identity", infrastructure: "Infrastructure as code", unknown: "Other",
   };
@@ -81,8 +88,8 @@
   const GLYPH_PATHS = Object.fromEntries(Object.entries(GLYPHS).map(([k, d]) => [k, new Path2D(d)]));
 
   // Only three sources get a hue (validated all-pairs for colorblind and normal vision);
-  // any other source folds into a neutral "other".
-  const SOURCE_HUES = new Set(["aws", "terraform", "github"]);
+  // any other source folds into a neutral "other". Discovery, the inference layer, wears the orb.
+  const SOURCE_HUES = new Set(["aws", "terraform", "github", "discovery"]);
 
   const CLASSES = {
     structural: { label: "Structural", note: "proved by an API response", dash: [] },
@@ -171,17 +178,22 @@
       s.out.push(l);
       t.in.push(l);
     }
+    const onPath = new Set((payload.inference && payload.inference.nodes) || []);
     for (const n of nodes) {
       n.degree = n.out.length + n.in.length;
       n.r = 10 + Math.min(8, Math.sqrt(n.degree) * 1.8);
+      n.inference = n.type === "inference" || onPath.has(n.id);
+      if (n.type === "inference") n.r = Math.max(n.r, 16);
     }
+    for (const l of links) l.inference = l.s.inference && l.t.inference;
     for (const c of payload.candidates || []) {
       const a = byId.get(c.entity_a), b = byId.get(c.entity_b);
       if (!a || !b) continue;
       a.candidates.push({ other: b, score: c.score, reasons: c.reasons || [] });
       b.candidates.push({ other: a, score: c.score, reasons: c.reasons || [] });
     }
-    return { nodes, links, byId, payload };
+    const callSites = payload.inference && Array.isArray(payload.inference.call_sites) ? payload.inference.call_sites : null;
+    return { nodes, links, byId, payload, callSites };
   }
 
   // ---------------------------------------------------------------- layout
@@ -368,7 +380,8 @@
     app.theme = {
       well: v("--well"), raised: v("--raised"), ink: v("--ink"), ink2: v("--ink-2"), ink3: v("--ink-3"),
       edge: v("--edge"), ring: v("--ring"), orb: v("--orb"), shadeDark: v("--shade-dark"), shadeLight: v("--shade-light"),
-      src: { aws: v("--src-aws"), terraform: v("--src-terraform"), github: v("--src-github"), other: v("--src-other") },
+      src: { aws: v("--src-aws"), terraform: v("--src-terraform"), github: v("--src-github"),
+             discovery: v("--src-discovery"), other: v("--src-other") },
     };
   }
   // "terraform:infra/bootstrap" is still Terraform: the hue follows the part before the colon
@@ -432,6 +445,21 @@
 
   const fit = (animate = true) => moveCamera(fitTarget(), animate);
 
+  // The inference path, framed with room around it: the view the served page opens on.
+  const inferenceNodes = () => (app.model ? app.model.nodes.filter((n) => n.inference && n.visible) : []);
+  function frameInference(animate = true) {
+    const nodes = inferenceNodes();
+    if (!nodes.length) { fit(animate); return; }
+    let x0 = Infinity, y0 = Infinity, x1 = -Infinity, y1 = -Infinity;
+    for (const n of nodes) {
+      x0 = Math.min(x0, n.x - n.r); y0 = Math.min(y0, n.y - n.r);
+      x1 = Math.max(x1, n.x + n.r); y1 = Math.max(y1, n.y + n.r);
+    }
+    const pad = Math.min(viewW, viewH) * 0.28;
+    const k = clamp(Math.min((viewW - 2 * pad) / (x1 - x0 || 1), (viewH - 2 * pad) / (y1 - y0 || 1)), 0.08, 1.3);
+    moveCamera({ k, x: viewW / 2 - ((x0 + x1) / 2) * k, y: viewH / 2 - ((y0 + y1) / 2) * k }, animate);
+  }
+
   function zoomAt(px, py, factor, animate = false) {
     const k = clamp(app.cam.k * factor, 0.06, 6);
     const [wx, wy] = toWorld(px, py);
@@ -489,7 +517,7 @@
     else if (app.pendingFit) { // true: fit everything; a node: centre on it once the layout rests
       const target = app.pendingFit;
       app.pendingFit = false;
-      if (target === true) fit(true); else centerOn(target);
+      if (target === true) fit(true); else if (target === "inference") frameInference(true); else centerOn(target);
     }
   }
 
@@ -539,7 +567,7 @@
         ctx.beginPath();
         let any = false;
         for (const l of app.model.links) {
-          if (!l.visible || l.cls !== cls || l.s === l.t) continue;
+          if (!l.visible || l.cls !== cls || l.s === l.t || l.inference) continue;
           const touches = focusNode && (l.s === focusNode || l.t === focusNode);
           if (Boolean(touches) !== highlighted) continue;
           if (!onScreen(l.s) && !onScreen(l.t)) continue;
@@ -560,6 +588,26 @@
     }
     ctx.setLineDash([]);
     ctx.globalAlpha = 1;
+
+    // inference: the model calls and the code that makes them, in the orb's color
+    ctx.beginPath();
+    let anyInference = false;
+    for (const l of app.model.links) {
+      if (!l.visible || !l.inference || l.s === l.t || (!onScreen(l.s) && !onScreen(l.t))) continue;
+      const p = edgeGeometry(l);
+      if (!p) continue;
+      ctx.moveTo(p[0], p[1]);
+      ctx.lineTo(p[2], p[3]);
+      if (k > 0.3) arrowHead(p);
+      anyInference = true;
+    }
+    if (anyInference) {
+      ctx.strokeStyle = T.orb;
+      ctx.lineWidth = 2.2;
+      ctx.globalAlpha = focusNode && !focusNode.inference ? 0.3 : 0.95;
+      ctx.stroke();
+      ctx.globalAlpha = 1;
+    }
 
     // nodes
     let visibleCount = 0;
@@ -615,6 +663,11 @@
 
   function drawNode(n, dim, shadows) {
     const T = app.theme, x = toScreenX(n.x), y = toScreenY(n.y), r = screenRadius(n);
+    if (n.inference) { // a halo of the orb's color: inference leads the picture
+      ctx.globalAlpha = dim ? 0.06 : 0.2;
+      ctx.fillStyle = T.orb;
+      ctx.beginPath(); ctx.arc(x, y, r + 11, 0, Math.PI * 2); ctx.fill();
+    }
     ctx.globalAlpha = dim ? 0.2 : 1;
 
     // a soft raised disc: a dark shadow down-right, a light one up-left
@@ -640,7 +693,7 @@
       ctx.lineWidth = 1.3 / scale; // ~1.3px on screen at any zoom
       ctx.lineCap = "round";
       ctx.lineJoin = "round";
-      ctx.strokeStyle = T.ink2;
+      ctx.strokeStyle = n.type === "inference" ? T.orb : T.ink2;
       ctx.stroke(GLYPH_PATHS[n.type] || GLYPH_PATHS.unknown);
       ctx.restore();
     }
@@ -681,6 +734,7 @@
     if (app.selected) priority.add(app.selected);
     if (app.hovered) priority.add(app.hovered);
     if (focus && focus.size <= 40) for (const n of focus) priority.add(n);
+    for (const n of app.model.nodes) if (n.inference && n.visible && !(focus && !focus.has(n))) priority.add(n);
     for (const n of priority) if (n.visible) candidates.push(n);
     // small graphs are labelled at the fitted zoom; big ones once you zoom in
     const showAll = (visibleCount <= 200 && k >= 0.4) || (visibleCount <= 450 && k >= 0.95);
@@ -950,6 +1004,39 @@
     box.replaceChildren(...parts);
   }
 
+  // A file path that wraps only after a slash, so "llm_client.py:126" stays whole
+  const breakable = (path) => path.split(/(?<=\/)/).flatMap((part, i) => (i ? [document.createElement("wbr"), part] : [part]));
+
+  const SITE_STATUS = { proposed: "proposed by Discovery", confirmed: "confirmed", corrected: "corrected",
+                        added: "added by a person" };
+  const endpointName = (c) => (app.model.byId.get(c.endpoint) || { name: c.provider }).name;
+
+  function focusCallSite(c) {
+    const n = app.model.byId.get(c.entity) || app.model.byId.get(c.endpoint);
+    if (!n) return;
+    if (app.view !== "graph") setView("graph");
+    select(n, { focusInspector: false });
+  }
+
+  function renderInference() {
+    const sites = app.model.callSites;
+    $("inference-section").hidden = !sites;
+    if (!sites) return;
+    const frontier = sites.filter((c) => c.frontier);
+    const providers = [...new Set(frontier.map(endpointName))];
+    const services = [...new Set(frontier.map((c) => c.service))];
+    const summary = frontier.length
+      ? `${plural(frontier.length, "frontier model call")} to ${listJoin(providers)}, from ${listJoin(services)}.`
+      : "Discovery found no frontier model calls.";
+    $("inference").replaceChildren(
+      el("p", { class: "inference-summary", text: summary }),
+      el("ul", { "aria-label": "Model calls" }, sites.map((c) => el("li", {},
+        el("button", { class: "inference-item", type: "button", onclick: () => focusCallSite(c) },
+          el("span", { class: `orb-dot${c.frontier ? "" : " self-hosted"}`, "aria-hidden": "true" }),
+          el("span", { translate: "no" }, `${endpointName(c)}, ${c.model || "model unresolved"}`),
+          el("span", { class: "where id", translate: "no" }, breakable(`${c.file}:${c.line}`)))))));
+  }
+
   function renderReview() {
     const p = app.model.payload;
     const pairs = [];
@@ -1078,6 +1165,30 @@
     $("inspector-title").textContent = n.name;
 
     const sections = [];
+
+    // Inference first: what this node calls, or what calls it
+    if (n.inference && app.model.callSites) {
+      const own = app.model.callSites.filter((c) => (n.type === "inference" ? c.endpoint === n.id : c.entity === n.id));
+      const calls = own.map((c) => el("div", { class: "inference-call" },
+        el("span", { class: `orb-dot${c.frontier ? "" : " self-hosted"}`, "aria-hidden": "true" }),
+        el("span", { translate: "no" }, n.type === "inference"
+          ? `${c.model || "model unresolved"}, from ${c.service}`
+          : `Calls ${endpointName(c)}, ${c.model || "model unresolved"}`),
+        el("span", { class: "where id", translate: "no" }, breakable(`${c.file}:${c.line}`), `, ${SITE_STATUS[c.status] || c.status}`)));
+      if (!calls.length) { // a service on the path: it runs code that calls a model
+        for (const l of n.out) {
+          for (const c of app.model.callSites.filter((x) => x.entity === l.t.id)) {
+            calls.push(el("div", { class: "inference-call" },
+              el("span", { class: `orb-dot${c.frontier ? "" : " self-hosted"}`, "aria-hidden": "true" }),
+              el("span", { translate: "no" }, `Runs ${l.t.name}, which calls ${endpointName(c)}, ${c.model || "model unresolved"}`),
+              el("span", { class: "where id", translate: "no" }, breakable(`${c.file}:${c.line}`))));
+          }
+        }
+      }
+      sections.push(el("section", { class: "inspector-section" }, el("h3", { text: "Inference" }),
+        calls.length ? calls : el("p", { class: "seen", text: "A self-hosted model server on the inference path." }),
+        el("p", { class: "seen", text: "Found by Discovery's static analysis of the code. Review it under Phases." })));
+    }
 
     // Known as: the identities each source has for this one entity
     const identities = n.sources.map((src) => {
@@ -1216,6 +1327,7 @@
       applyFilters();
     }
     closeResults();
+    if (app.view === "phases") setView("graph");
     select(n, { focusInspector: false });
   }
 
@@ -1299,19 +1411,40 @@
   // ---------------------------------------------------------------- views, hash, canvas label
 
   function setView(view, { focus = false } = {}) {
-    if (!app.model) return;
+    if (view === "phases" && !served.phases) return;
+    if (view !== "phases" && !app.model) { // no graph: leaving the phases goes back to the empty state
+      if (app.view === "phases") { app.view = "graph"; showView(); syncHash(); }
+      return;
+    }
     app.view = view;
-    $("view-graph").setAttribute("aria-pressed", view === "graph" ? "true" : "false");
-    $("view-list").setAttribute("aria-pressed", view === "list" ? "true" : "false");
-    well.hidden = view !== "graph";
-    $("list-view").hidden = view !== "list";
+    showView();
+    if (view !== "phases") clearTimeout(phases.timer);
     if (view === "list") { closeResults(); renderListHead(); renderList(); }
-    else { app.query = ""; requestAnimationFrame(resize); }
-    if (focus) (view === "list" ? $("list-view").querySelector("button") : canvas)?.focus?.();
+    else if (view === "phases") { closeResults(); renderPhases(); }
+    else {
+      app.query = "";
+      requestAnimationFrame(() => {
+        resize();
+        if (!app.framed) { app.framed = true; if (inferenceNodes().length) frameInference(false); else fit(false); }
+      });
+    }
+    if (focus) (view === "list" ? $("list-view").querySelector("button") : view === "phases" ? $("phases-view") : canvas)?.focus?.();
     syncHash();
+  }
+
+  function showView() {
+    const view = app.view;
+    for (const [id, v] of [["view-graph", "graph"], ["view-list", "list"], ["view-phases", "phases"]]) {
+      $(id).setAttribute("aria-pressed", view === v ? "true" : "false");
+    }
+    document.body.classList.toggle("is-phases", view === "phases");
+    well.hidden = view !== "graph" || !app.model;
+    $("list-view").hidden = view !== "list";
+    $("phases-view").hidden = view !== "phases";
   }
   $("view-graph").addEventListener("click", () => setView("graph"));
   $("view-list").addEventListener("click", () => setView("list"));
+  $("view-phases").addEventListener("click", () => setView("phases"));
 
   const HIDE_KINDS = ["types", "sources", "classes"];
 
@@ -1319,7 +1452,8 @@
   function hashFor(entity) {
     const params = new URLSearchParams();
     if (entity) params.set("entity", entity.id);
-    if (app.view === "list") params.set("view", "list");
+    if (app.view !== "graph") params.set("view", app.view);
+    if (app.view === "phases" && phases.selected) params.set("phase", String(phases.selected));
     const hide = HIDE_KINDS.flatMap((k) => [...app.hidden[k]].sort().map((v) => `${k}:${v}`));
     if (hide.length) params.set("hide", hide.join(","));
     if (app.view === "list" && searchInput.value.trim()) params.set("q", searchInput.value.trim());
@@ -1338,7 +1472,8 @@
       const i = token.indexOf(":");
       if (i > 0 && hidden[token.slice(0, i)] && token.slice(i + 1)) hidden[token.slice(0, i)].add(token.slice(i + 1));
     }
-    return { entity: params.get("entity"), view: params.get("view"), q: params.get("q") || "", hidden };
+    return { entity: params.get("entity"), view: params.get("view"), q: params.get("q") || "", hidden,
+             phase: Number(params.get("phase")) || null };
   }
   const hiddenKey = (hidden) => HIDE_KINDS.map((k) => [...hidden[k]].sort().join(",")).join("|");
 
@@ -1429,6 +1564,7 @@
   // Click: the orb makes one full orbit of the ensō. Five quick clicks: a gravity well.
   brand.addEventListener("click", () => {
     if (app.model) { // what the logo does: back to the whole graph
+      if (app.view === "phases") setView("graph");
       if (app.selected) select(null);
       if (app.view === "graph") fit(true);
     }
@@ -1534,6 +1670,7 @@
       "/": () => searchInput.focus(),
       g: () => setView("graph"),
       l: () => setView("list"),
+      p: () => setView("phases"),
       f: () => app.view === "graph" && fit(true),
       "+": () => zoomAt(viewW / 2, viewH / 2, 1.3, true),
       "=": () => zoomAt(viewW / 2, viewH / 2, 1.3, true),
@@ -1607,6 +1744,232 @@
     });
   }
 
+
+  // ---------------------------------------------------------------- phases (served by the Orbis app)
+
+  // The phases of IMPLEMENTATION_PLAN.md, each gating the next. Discovery runs locally, before the
+  // server starts; the rest run here, in the server's worker, once their milestone has built them.
+  const served = { phases: false, project: null };
+  const phases = { selected: null, timer: 0, token: 0 };
+  const PHASES = [
+    { n: 1, title: "Discovery", stages: ["discovered"],
+      text: "Maps the system into the identity graph and finds every model call in the code. It runs on this " +
+            "machine before the server starts: restart orbis-serve to run it again." },
+    { n: 2, title: "Traffic fingerprint", stages: ["profiled"], milestone: "M2",
+      text: "A fingerprint of each model call's real traffic. Volume and seasonality come from the provider's " +
+            "usage and cost APIs; request shape comes from existing telemetry or a metadata-only capture point." },
+    { n: 3, title: "Would self-hosting save money?", stages: ["roi_assessed"], milestone: "M3",
+      text: "Current spend measured from the customer's own bills, API prices reconciled across independent " +
+            "sources, and the full cost of self-hosting. If it doesn't pay, the project stops here with an honest no." },
+    { n: 4, title: "Shortlist, then lock", stages: ["shortlisted", "locked"], milestone: "M4",
+      text: "Open models matched to each frontier model and tested on the customer's own prompts, hardware " +
+            "ranked from live catalogs, then one model, hardware and provider locked as a signed decision." },
+    { n: 5, title: "Registration run", stages: ["registered"], milestone: "M5",
+      text: "The one hardware touch: the locked model profiled on the locked GPU and benchmarked against a " +
+            "replay of real traffic, under a hard budget cap." },
+    { n: 6, title: "Simulation", stages: ["simulated"], milestone: "M5",
+      text: "The simulator calibrated against the registration's measurements, then thousands of " +
+            "configurations around the lock, each with its own confidence." },
+    { n: 7, title: "Canary", stages: ["canaried"], milestone: "M6",
+      text: "Shadow, then weighted canary traffic on the recommended configuration. Predicted versus measured " +
+            "results earn the calibrated tier, and verified savings become the invoice." },
+    { n: 8, title: "Drift watch", stages: ["monitored"], milestone: "M7",
+      text: "Usage, prices and model releases watched over time, with an alert only when the recommendation " +
+            "changes, the SLO is at risk, or cost moves." },
+  ];
+  const PHASE_STATE = {
+    local: { cls: "good", label: "Done locally", d: "M3.5 8.5 6.5 11.5 12.5 4.5" },
+    complete: { cls: "good", label: "Complete", d: "M3.5 8.5 6.5 11.5 12.5 4.5" },
+    running: { cls: "active", label: "Running", d: "M8 2.5a5.5 5.5 0 1 1 0 11a5.5 5.5 0 1 1 0-11ZM8 5v3.2l2 1.3" },
+    queued: { cls: "active", label: "Queued", d: "M8 2.5a5.5 5.5 0 1 1 0 11a5.5 5.5 0 1 1 0-11ZM8 5v3.2l2 1.3" },
+    ready: { cls: "neutral", label: "Ready", d: "M8 3.5a4.5 4.5 0 1 1 0 9a4.5 4.5 0 1 1 0-9Z" },
+    blocked: { cls: "neutral", label: "Waiting", d: "M5.5 7.5v-2a2.5 2.5 0 0 1 5 0v2M4.5 7.5h7v5.5h-7Z" },
+    stale: { cls: "warn", label: "Stale", d: "M8 2.5 14 13H2ZM8 6.5v3M8 11.3v.01" },
+    failed: { cls: "critical", label: "Failed", d: "M8 2.5a5.5 5.5 0 1 1 0 11a5.5 5.5 0 1 1 0-11ZM6 6l4 4M10 6l-4 4" },
+    unavailable: { cls: "neutral", label: "Not built yet", d: "M4 8h8" },
+    notrun: { cls: "neutral", label: "Not run", d: "M4 8h8" },
+  };
+  const PROVIDER_NAMES = {
+    openai: "OpenAI", anthropic: "Anthropic", google: "Google", bedrock: "Bedrock", azure_openai: "Azure OpenAI",
+    vllm: "vLLM", sglang: "SGLang", tgi: "TGI", triton: "Triton", self_hosted: "Self-hosted", unknown: "Unknown",
+  };
+  const FRONTIER = new Set(["openai", "anthropic", "google", "bedrock", "azure_openai"]);
+
+  function phaseState(s) {
+    if (s.stage === "discovered") return !s.latest_run ? "notrun" : s.status === "complete" ? "local" : s.status;
+    return !s.available && !s.latest_run ? "unavailable" : s.status;
+  }
+  function stateBadge(key) {
+    const st = PHASE_STATE[key] || PHASE_STATE.ready;
+    return el("span", { class: "phase-state" }, icon("0 0 16 16", `status-icon ${st.cls}`, st.d), st.label);
+  }
+
+  async function api(path, options = {}) {
+    const res = await fetch(path, {
+      credentials: "same-origin", headers: { Accept: "application/json", "Content-Type": "application/json" },
+      ...options,
+    });
+    if (res.status === 401) throw Object.assign(new Error("Sign in to see this project's phases."), { signIn: true });
+    const body = res.status === 204 ? null : await res.json().catch(() => null);
+    if (!res.ok) throw new Error(body && typeof body.detail === "string" ? body.detail : `The server answered ${res.status}.`);
+    return body;
+  }
+
+  const phasesMessage = (title, text, action = null) => el("div", { class: "phases-message" },
+    el("h2", { class: "empty-title", text: title }), el("p", { class: "empty-text", text }), action);
+
+  async function renderPhases() {
+    clearTimeout(phases.timer);
+    const box = $("phases-view");
+    const token = ++phases.token;
+    try {
+      if (!served.project) served.project = (await api("/api/projects")).projects[0] || null;
+      if (!served.project) {
+        box.replaceChildren(phasesMessage("No project yet",
+          "Start Orbis with orbis-serve: it runs discovery on this machine first, then opens here."));
+        return;
+      }
+      const id = served.project.id;
+      const [{ project, rail }, { runs }, detections] = await Promise.all([
+        api(`/api/projects/${id}`), api(`/api/projects/${id}/runs`), api(`/api/projects/${id}/detections`)]);
+      if (token !== phases.token || app.view !== "phases") return;
+      box.replaceChildren(phasesContent(project, rail, runs, detections));
+      if (rail.some((st) => st.status === "running" || st.status === "queued")) phases.timer = setTimeout(renderPhases, 1500);
+    } catch (err) {
+      if (token !== phases.token) return;
+      box.replaceChildren(phasesMessage(err.signIn ? "Sign in first" : "The phases didn't load", err.message,
+        err.signIn ? el("a", { class: "button", href: "/auth/login/github" }, "Sign in") : null));
+    }
+  }
+
+  function phasesContent(project, rail, runs, detections) {
+    const byStage = Object.fromEntries(rail.map((st) => [st.stage, st]));
+    const labels = Object.fromEntries(rail.map((st) => [st.stage, st.label]));
+    const current = PHASES.find((ph) => ph.n === phases.selected)
+      || (byStage.discovered.status !== "complete" ? PHASES[0] : null)
+      || PHASES.find((ph) => ph.n > 1 && ph.stages.some((st) => byStage[st].status !== "complete")) || PHASES[0];
+    const list = el("ol", { class: "phase-list", "aria-label": "Phases" }, PHASES.map((ph) => el("li", {},
+      el("button", {
+        class: "phase-row", type: "button", "aria-current": ph === current ? "true" : "false",
+        onclick: () => { phases.selected = ph.n; syncHash(); renderPhases(); },
+      },
+        el("span", { class: "number", text: String(ph.n) }),
+        el("span", { class: "name", text: ph.title }),
+        el("span", { class: "states" }, ph.stages.map((st) => (ph.stages.length > 1
+          ? el("span", {}, `${byStage[st].label} `, stateBadge(phaseState(byStage[st])))
+          : stateBadge(phaseState(byStage[st])))))))));
+    const card = current.n === 1 ? discoveryCard(current, byStage.discovered, detections)
+      : phaseCard(current, byStage, runs, labels);
+    return el("div", { class: "phases-inner" },
+      el("div", { class: "phases-head" },
+        el("div", {}, el("h2", { class: "phases-title", text: project.name, translate: "no" }),
+          el("p", { class: "phases-sub", text: project.repo_url || "A local checkout", translate: "no" })),
+        el("p", { class: "phases-sub", text: "Each phase needs the one before it. Re-running a phase marks the later ones stale." })),
+      el("div", { class: "phases-grid" }, list, card));
+  }
+
+  function cardHead(ph, ...extra) {
+    return el("div", { class: "phase-card-head" },
+      el("p", { class: "inspector-type", text: `Phase ${ph.n} of ${PHASES.length}` }),
+      el("h2", { class: "inspector-title", id: "phase-title", text: ph.title }), ...extra);
+  }
+
+  function discoveryCard(ph, s, detections) {
+    const run = s.latest_run;
+    const groups = detections.services
+      .map((g) => ({ service: g.service, calls: g.detections.filter((d) => d.layer === "call_site" && d.status !== "rejected") }))
+      .filter((g) => g.calls.length);
+    const frontier = groups.flatMap((g) => g.calls.filter((d) => FRONTIER.has(d.effective.provider)));
+    let summary;
+    if (!run) summary = "Discovery hasn't run for this project. Start Orbis with orbis-serve to run it.";
+    else if (s.status === "complete") {
+      const commit = run.inputs.commit_sha ? ` on commit ${run.inputs.commit_sha.slice(0, 12)}` : "";
+      const found = frontier.length
+        ? `It found ${plural(frontier.length, "frontier model call")}, shown in the orb's color on the graph.`
+        : "It found no frontier model calls.";
+      summary = `Ran on this machine${commit}, ${formatDate(run.finished_at)}. The identity graph is its map of the system. ${found}`;
+    } else if (s.status === "failed") summary = "Discovery failed. Fix the cause below, then restart orbis-serve to run it again.";
+    else summary = "Discovery is running.";
+    const showPath = app.model && inferenceNodes().length
+      ? el("button", { class: "button", type: "button", onclick: () => { setView("graph"); frameInference(true); } }, "Show the inference path")
+      : null;
+    return el("article", { class: "phase-card", "aria-labelledby": "phase-title" },
+      cardHead(ph),
+      el("div", { class: "phase-card-body" },
+        el("section", { class: "phase-stage" },
+          el("div", { class: "phase-stage-head" }, stateBadge(phaseState(s)), showPath),
+          el("p", { class: "phase-text", text: summary }),
+          run && run.error ? el("p", { class: "phase-error", text: run.error }) : null,
+          groups.length ? el("div", { class: "phase-calls" }, groups.map((g) => [
+            el("h4", { text: g.service, translate: "no" }),
+            ...g.calls.map((d) => {
+              const site = app.model && app.model.callSites && app.model.callSites.find((c) => c.id === d.id);
+              const provider = d.effective.provider;
+              return el("button", { class: "inference-item", type: "button", onclick: () => site && focusCallSite(site),
+                disabled: !site },
+                el("span", { class: `orb-dot${FRONTIER.has(provider) ? "" : " self-hosted"}`, "aria-hidden": "true" }),
+                el("span", { translate: "no" }, `${PROVIDER_NAMES[provider] || provider}, ${d.effective.model || "model unresolved"}`),
+                el("span", { class: "where id", translate: "no" }, breakable(`${d.file}:${d.line}`)));
+            })])) : null)));
+  }
+
+  function phaseCard(ph, byStage, runs, labels) {
+    return el("article", { class: "phase-card", "aria-labelledby": "phase-title" },
+      cardHead(ph),
+      el("div", { class: "phase-card-body" },
+        el("section", { class: "inspector-section" }, el("p", { class: "phase-text", text: ph.text })),
+        ph.stages.map((st) => stageBlock(byStage[st], ph, runs, labels))));
+  }
+
+  function stageNote(s, ph) {
+    if (!s.available) return `Arrives with ${ph.milestone}. Until then this phase can't run.`;
+    switch (s.status) {
+      case "complete": return `Its current run finished ${formatDate(s.latest_run && s.latest_run.finished_at)}. Re-running it marks the later phases stale.`;
+      case "running": return "Running now. This view updates when it finishes.";
+      case "queued": return "Queued. The worker picks it up shortly.";
+      case "stale": return "Stale: an earlier phase re-ran after it. Run it again to bring it up to date.";
+      case "failed": return "The last run failed. The error is below.";
+      case "ready": return "Ready to run.";
+      default: return `${s.reason}.`;
+    }
+  }
+
+  function stageBlock(s, ph, runs, labels) {
+    const button = el("button", {
+      class: "button", type: "button", disabled: !(s.available && s.can_start),
+      onclick: async () => {
+        button.disabled = true;
+        try {
+          await api(`/api/projects/${served.project.id}/stages/${s.stage}/runs`, { method: "POST", body: "{}" });
+          toast(`${s.label} queued.`);
+        } catch (err) { toast(err.message); }
+        renderPhases();
+      },
+    }, s.latest_run ? `Run ${s.label} again` : `Run ${s.label}`);
+    const recent = runs.filter((r) => r.stage === s.stage).slice(0, 3);
+    return el("section", { class: "phase-stage" },
+      el("div", { class: "phase-stage-head" }, el("h3", {}, `${s.label} `, stateBadge(phaseState(s))), button),
+      el("p", { class: "phase-note", text: stageNote(s, ph) }),
+      recent.length ? el("ol", { class: "phase-runs", "aria-label": `${s.label} runs, newest first` },
+        recent.map((r) => runItem(r, labels))) : null);
+  }
+
+  function runItem(r, labels) {
+    const key = r.stale ? "stale" : r.status === "succeeded" ? "complete" : r.status;
+    const upstream = Object.entries(r.inputs.upstream_run_ids);
+    return el("li", { class: "phase-run" },
+      el("div", { class: "phase-run-head" }, stateBadge(key),
+        el("span", { class: "seen" }, "Run ", el("span", { class: "id", text: r.id.slice(0, 8) })),
+        el("span", { class: "seen", text: `Started ${formatDate(r.created_at)}` })),
+      r.error ? el("p", { class: "phase-error", text: r.error }) : null,
+      r.stale ? el("p", { class: "phase-stale", text: r.stale_reason }) : null,
+      el("dl", { class: "props" },
+        el("dt", { text: "commit" }), el("dd", { class: "id", text: r.inputs.commit_sha ? r.inputs.commit_sha.slice(0, 12) : "none recorded" }),
+        el("dt", { text: "upstream runs" }), el("dd", { class: upstream.length ? "id" : null,
+          text: upstream.length ? upstream.map(([st, id]) => `${labels[st] || st} ${id.slice(0, 8)}`).join(", ") : "none" }),
+        el("dt", { text: "code version" }), el("dd", { class: "id", text: r.inputs.code_version })));
+  }
+
   // ---------------------------------------------------------------- loading
 
   function showEmpty(title, text) {
@@ -1632,33 +1995,42 @@
     document.body.classList.remove("is-empty");
     $("empty").hidden = true;
     $("empty-error").hidden = true;
+    renderInference();
     renderRun();
     renderReview();
     const hash = readHash();
     app.hidden = hash.hidden;
     applyFilters({ reheat: false });
     if (hash.q) { searchInput.value = hash.q; app.query = hash.q.toLowerCase(); }
-    setView(hash.view === "list" ? "list" : "graph");
+    phases.selected = hash.phase;
+    app.framed = false;
+    setView(hash.view === "list" ? "list" : hash.view === "phases" && served.phases ? "phases" : "graph");
     requestAnimationFrame(() => {
       resize();
       // Most of the settling happens out of sight; the last of it plays as the page arrives.
       app.layout.settle(motionOK() ? 160 : 600);
-      fit(false);
       const target = hash.entity && app.model.byId.get(hash.entity);
+      const lead = !target && inferenceNodes().length > 0; // served: open on the inference path
+      if (!well.hidden) { app.framed = true; if (lead) frameInference(false); else fit(false); }
       // where the inspector floats over the graph, keep the linked entity in view instead of fitting
       const overlaid = Boolean(target) && getComputedStyle(inspector).position === "fixed";
       if (target) select(target, { center: overlaid });
-      if (motionOK()) app.pendingFit = overlaid ? target : true;
+      if (motionOK() && !well.hidden) app.pendingFit = overlaid ? target : lead ? "inference" : true;
       requestDraw();
     });
   }
 
   // Follow the URL: an edited link, or Back and Forward through earlier selections.
   function followLocation() {
-    if (!app.model) return;
     const h = readHash();
+    const want = h.view === "list" ? "list" : h.view === "phases" && served.phases ? "phases" : "graph";
+    if (want === "phases" && h.phase !== phases.selected) {
+      phases.selected = h.phase;
+      if (app.view === "phases") renderPhases();
+    }
+    if (!app.model) { if (want !== app.view) setView(want); return; }
     if (hiddenKey(h.hidden) !== hiddenKey(app.hidden)) { app.hidden = h.hidden; applyFilters(); }
-    if ((h.view === "list") !== (app.view === "list")) setView(h.view === "list" ? "list" : "graph");
+    if (want !== app.view) setView(want);
     if (app.view === "list" && h.q !== searchInput.value.trim()) {
       searchInput.value = h.q;
       app.query = h.q.toLowerCase();
@@ -1701,7 +2073,16 @@
       $("empty-error").textContent = "The graph embedded in this page couldn't be read. Open graph/system_graph.json instead.";
       $("empty-error").hidden = false;
     }
+    // Served by the Orbis app, the page has the Phases view too.
+    if (payload && payload.app && payload.app.phases) {
+      served.phases = true;
+      served.project = payload.app.project || null;
+      $("view-phases").hidden = false;
+      $("view-phases").closest(".segmented").classList.add("has-phases");
+      for (const e of document.querySelectorAll(".served-only")) e.hidden = false;
+    }
     if (payload) load(normalizePayload(payload)); else showEmpty();
+    if (!app.model && served.phases && readHash().view === "phases") setView("phases");
 
     console.log(
       "%c◌ Orbis%c  Read-only, all the way down. Try clicking the logo, or typing “enso”.",

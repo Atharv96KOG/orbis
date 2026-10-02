@@ -33,13 +33,14 @@ postgres = ["psycopg[binary]>=3.2"]  # the platform's deployment database
 
 [project.scripts]
 orbis-connect = "orbis.connect.cli:main"
+orbis-serve = "orbis.serve:main"
 
 [tool.setuptools.packages.find]
 include = ["orbis*"]
 
 [tool.setuptools.package-data]
 "orbis.connect" = ["ui/*.html", "ui/*.css", "ui/*.js", "ui/fonts/*"]
-"orbis.platform" = ["web/*", "migrations/*.py", "migrations/*.mako", "migrations/versions/*.py"]
+"orbis.platform" = ["migrations/*.py", "migrations/*.mako", "migrations/versions/*.py"]
 "orbis.detect" = ["rules/*.yaml", "rules/VERSION"]
 
 [tool.ruff]

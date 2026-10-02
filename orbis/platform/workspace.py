@@ -21,7 +21,9 @@ zip
 
 snapshot() zips what was scanned, deterministically (sorted, fixed
 timestamps). Its SHA-256 is the content hash a run records, and the archive
-is what a correction's test case replays.
+is what a correction's test case replays. In dotenv files it blanks the value
+of every key, token, secret and password variable, so stored snapshots never
+hold live credentials. Detection only needs the variable names.
 """
 from __future__ import annotations
 
@@ -40,6 +42,7 @@ from contextlib import contextmanager
 from pathlib import Path, PurePosixPath
 
 from orbis.connect import secrets as secret_registry
+from orbis.detect.config import SECRET_NAME
 from orbis.detect.files import list_files
 
 MAX_UPLOAD_BYTES = 200 * 1024 * 1024
@@ -176,6 +179,20 @@ def extract_zip(data: bytes, dest: Path) -> None:
 
 # --- snapshot -----------------------------------------------------------------------
 
+_DOTENV_LINE = re.compile(r"^(\s*(?:export\s+)?([A-Za-z_][A-Za-z0-9_]*)\s*=\s*)(.*)$")
+
+
+def _blank_secrets(text: str) -> str:
+    """A dotenv file with the values of secret-named variables removed."""
+    lines = []
+    for line in text.splitlines(keepends=True):
+        m = _DOTENV_LINE.match(line.rstrip("\r\n"))
+        if m and SECRET_NAME.search(m.group(2)) and m.group(3).strip():
+            line = f"{m.group(1)}\n"
+        lines.append(line)
+    return "".join(lines)
+
+
 def snapshot(root: Path) -> tuple[bytes, str]:
     """A deterministic zip of the files the detectors read, and its SHA-256."""
     files = list_files(root)
@@ -185,7 +202,11 @@ def snapshot(root: Path) -> tuple[bytes, str]:
             info = zipfile.ZipInfo(rel, date_time=(1980, 1, 1, 0, 0, 0))
             info.external_attr = 0o644 << 16
             info.compress_type = zipfile.ZIP_DEFLATED
-            archive.writestr(info, (files.root / rel).read_bytes())
+            data = (files.root / rel).read_bytes()
+            name = rel.rsplit("/", 1)[-1]
+            if name.startswith(".env") or name.endswith(".env"):
+                data = _blank_secrets(data.decode("utf-8", errors="replace")).encode()
+            archive.writestr(info, data)
     data = buffer.getvalue()
     return data, hashlib.sha256(data).hexdigest()
 
