@@ -86,7 +86,7 @@ def _looks_like_k8s(path: Path) -> bool:
     """
     try:
         head = path.read_text(errors="ignore")[:2000]
-    except Exception:
+    except OSError:
         return False
     return "apiVersion:" in head and "kind:" in head
 

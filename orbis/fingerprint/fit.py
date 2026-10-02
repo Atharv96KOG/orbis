@@ -67,7 +67,7 @@ def _fit_arrival(interarrival_times: np.ndarray) -> ArrivalFit:
         try:
             params = dist.fit(interarrival_times, floc=0)
             ks_stat, _ = stats.kstest(interarrival_times, dist.name, args=params)
-        except Exception:
+        except Exception:  # noqa: BLE001, S112 -- a candidate that fails to fit is simply not chosen
             continue
         if best is None or ks_stat < best[2]:
             best = (name, params, ks_stat)

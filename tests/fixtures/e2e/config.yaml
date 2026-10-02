@@ -1,0 +1,10 @@
+# End-to-end fixture config: AWS and GitHub are served from the mocked
+# responses in this directory (see tests/connect_e2e.py); Terraform is real.
+connectors:
+  aws:
+    regions: [us-east-1]
+  terraform:
+    root: terraform
+  github:
+    owner: acme
+    include_codeowners: true

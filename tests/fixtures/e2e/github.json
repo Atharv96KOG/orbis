@@ -1,0 +1,15 @@
+[
+  {"path": "/orgs/acme", "body": {"id": 1, "login": "acme", "name": "Acme Inc", "html_url": "https://github.com/acme"}},
+  {"path": "/orgs/acme/repos", "params": {"per_page": "100", "type": "all"},
+   "body": [{"id": 301, "name": "infra", "full_name": "acme/infra", "visibility": "private",
+             "default_branch": "main", "archived": false, "topics": ["terraform"], "language": "HCL",
+             "html_url": "https://github.com/acme/infra"}]},
+  {"path": "/repos/acme/infra/actions/workflows", "params": {"per_page": "100"},
+   "body": {"total_count": 1, "workflows": [
+     {"id": 401, "name": "Deploy", "path": ".github/workflows/deploy.yml", "state": "active",
+      "html_url": "https://github.com/acme/infra/blob/main/.github/workflows/deploy.yml"}]}},
+  {"path": "/repos/acme/infra/contents/.github/workflows/deploy.yml", "params": {"ref": "main"},
+   "file": "github/deploy.yml"},
+  {"path": "/repos/acme/infra/contents/.github/CODEOWNERS", "params": {"ref": "main"},
+   "file": "github/CODEOWNERS"}
+]

@@ -78,3 +78,9 @@ Every arrow is a real function call in this repo. Nothing is wired up as
 a mock that merely *looks* connected.
 
 See `NEXT_STEPS.md` for the prioritized list of what to build next.
+
+## Orbis connect
+
+`./orbis-connect` builds a read-only graph of your infrastructure from AWS,
+Terraform and GitHub. See [`orbis/connect/README.md`](orbis/connect/README.md)
+for configuration, required permissions, and how to add a connector.

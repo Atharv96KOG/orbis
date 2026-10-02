@@ -109,7 +109,6 @@ def estimate_llm_serving(
     time_per_output_token_s = model_mem_gb / mem_bw
     decode_s_per_request = mean_output_tokens * time_per_output_token_s
 
-    per_request_s = prefill_s_per_request + decode_s_per_request
     # batching lets multiple requests amortize decode memory traffic,
     # up to a point -- approximate with sqrt(batch_size) speedup on decode
     effective_per_request_s = prefill_s_per_request + decode_s_per_request / max(1.0, config.batch_size ** 0.5)

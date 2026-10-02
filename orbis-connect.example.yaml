@@ -1,0 +1,39 @@
+# Example orbis-connect config. Safe to commit: it holds no credentials, and
+# orbis-connect refuses any config that does.
+#
+# Credentials come from the environment only:
+#   aws     the standard AWS credential chain (AWS_PROFILE, SSO, env vars, instance role)
+#   github  GITHUB_TOKEN (read-only: metadata, contents, actions)
+#
+# Run:  orbis-connect --config orbis-connect.example.yaml --dry-run
+#       orbis-connect --config orbis-connect.example.yaml
+
+output: orbis-output            # relative to this file; --output overrides
+
+connectors:
+  aws:
+    enabled: false              # off by default so the example never touches a real account
+    regions: [us-east-1]        # omit to scan every region enabled for each account
+    # timeout_seconds: 1800     # per connector; default 1800
+    # accounts:                 # omit to scan only the account the credentials belong to
+    #   role_name: OrbisReadOnly        # assumed in every other account
+    #   ids: ["222222222222"]           # and/or:
+    #   organization: true              # every ACTIVE account in the AWS Organization
+
+  terraform:
+    enabled: true
+    root: tests/fixtures/terraform   # the test fixture, so the example runs as-is; point at your root
+    source: terraform                # give each Terraform root its own source name
+    # state: s3://my-tf-state/prod/terraform.tfstate   # default: <root>/terraform.tfstate if present
+    # state_region: us-east-1
+
+  github:
+    enabled: false              # needs GITHUB_TOKEN
+    owner: your-org             # an org or user login
+    include_codeowners: false
+    # api_url: https://github.example.com/api/v3   # GitHub Enterprise Server
+
+  twin:
+    enabled: true
+    root: demo/sample_repo      # a local checkout to analyse statically; nothing is executed
+    # repository_url: https://github.com/your-org/your-repo   # links it to the GitHub connector's repo

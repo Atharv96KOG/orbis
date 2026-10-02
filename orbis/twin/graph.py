@@ -18,7 +18,6 @@ code call edge is MEDIUM (tree-sitter can't resolve dynamic dispatch).
 from __future__ import annotations
 
 import json
-from dataclasses import asdict
 from pathlib import Path
 
 import networkx as nx

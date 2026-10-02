@@ -1,0 +1,42 @@
+[build-system]
+requires = ["setuptools>=69"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "orbis"
+version = "0.1.0"
+description = "Orbis: repo-to-twin workload recommendations, and orbis-connect, a read-only infrastructure graph from AWS, Terraform and GitHub."
+readme = "README.md"
+requires-python = ">=3.11"
+# keep in step with requirements.txt
+dependencies = [
+    "tree-sitter>=0.26",
+    "tree-sitter-language-pack>=0.9",
+    "networkx>=3.6",
+    "scipy>=1.17",
+    "optuna>=5.0",
+    "simpy>=4.1",
+    "pyyaml>=6.0",
+    "boto3>=1.36",
+    "dockerfile-parse>=2.0",
+]
+
+[project.optional-dependencies]
+dev = ["pytest>=8.0", "ruff>=0.16"]
+
+[project.scripts]
+orbis-connect = "orbis.connect.cli:main"
+
+[tool.setuptools.packages.find]
+include = ["orbis*"]
+
+[tool.setuptools.package-data]
+"orbis.connect" = ["ui/*.html", "ui/*.css", "ui/*.js", "ui/fonts/*"]
+
+[tool.ruff]
+# Lint with ruff's defaults. demo/sample_repo is input data the twin parses
+# (a stand-in customer app), not project code.
+extend-exclude = ["demo/sample_repo"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]

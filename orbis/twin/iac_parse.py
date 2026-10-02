@@ -118,7 +118,7 @@ def parse_k8s_manifest(path: Path) -> list[ServiceConfig]:
         if not doc or not isinstance(doc, dict):
             continue
         kind = doc.get("kind")
-        if kind not in ("Deployment", "StatefulSet"):
+        if kind not in ("Deployment", "StatefulSet", "DaemonSet"):
             continue
 
         meta = doc.get("metadata", {}) or {}
@@ -176,6 +176,7 @@ def parse_iac_file(inv_file) -> list[ServiceConfig]:
 
 if __name__ == "__main__":
     import sys
+
     from orbis.twin.repo_scan import scan_repo
 
     inv = scan_repo(sys.argv[1] if len(sys.argv) > 1 else ".")
