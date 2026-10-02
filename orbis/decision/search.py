@@ -20,13 +20,11 @@ from dataclasses import dataclass
 import optuna
 
 from orbis.sim.llm_serving import (
-    GPU_HOURLY_PRICE_USD,
     QUANTIZATION_PROFILE,
     ServingConfig,
     _model_memory_gb,
     estimate_llm_serving,
 )
-from orbis.sim.queueing import mmc
 
 optuna.logging.set_verbosity(optuna.logging.WARNING)
 

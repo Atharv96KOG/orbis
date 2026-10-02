@@ -1,0 +1,10 @@
+# orbis-connect's default output directory
+orbis-output/
+
+# local environments and tool caches
+.venv/
+__pycache__/
+.pytest_cache/
+.ruff_cache/
+*.egg-info/
+build/

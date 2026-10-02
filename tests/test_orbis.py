@@ -67,7 +67,7 @@ def test_search_respects_vram_feasibility():
     i.e. every result the search returns must actually be feasible, not
     just cheap. This exercises the hard-pruning path with a model large
     enough (405B) that most naive configs are infeasible."""
-    from orbis.decision.search import GPU_USABLE_VRAM_GB, _is_feasible
+    from orbis.decision.search import _is_feasible
 
     constraints = SearchConstraints(
         model_params_billion=405, mean_input_tokens=1000, mean_output_tokens=180,

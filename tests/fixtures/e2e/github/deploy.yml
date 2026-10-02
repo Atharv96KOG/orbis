@@ -1,0 +1,16 @@
+name: Deploy
+on:
+  push:
+    branches: [main]
+jobs:
+  deploy:
+    runs-on: ubuntu-latest
+    environment: production
+    env:
+      CLUSTER_ARN: arn:aws:eks:us-east-1:111111111111:cluster/prod
+    steps:
+      - uses: aws-actions/configure-aws-credentials@v4
+        with:
+          role-to-assume: arn:aws:iam::111111111111:role/deploy
+          aws-region: us-east-1
+      - run: aws eks update-kubeconfig --name prod && kubectl apply -k k8s/

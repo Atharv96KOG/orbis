@@ -25,13 +25,13 @@ def explain_recommendation(run: OrbisRun) -> str:
 
     c = top.config
     lines = [
-        f"Detected: a {run.detected_model_params_billion:.0f}B-parameter model serving node, "
-        f"reached from a code path that looks up an order in Postgres before calling the LLM "
-        f"(matched to the '{fp.confidence_tier}' workload archetype since no production traffic "
-        f"has been observed yet).",
+        (f"Detected: a {run.detected_model_params_billion:.0f}B-parameter model serving node, "
+         f"reached from a code path that looks up an order in Postgres before calling the LLM "
+         f"(matched to the '{fp.confidence_tier}' workload archetype since no production traffic "
+         f"has been observed yet)."),
         "",
-        f"Recommended configuration: {c.gpu_count}x {c.gpu_type}, {c.quantization.upper()} quantization, "
-        f"batch size {c.batch_size}.",
+        (f"Recommended configuration: {c.gpu_count}x {c.gpu_type}, {c.quantization.upper()} quantization, "
+         f"batch size {c.batch_size}."),
         f"  Estimated cost:    ${top.cost_per_hour_usd:.2f}/hour  (${top.cost_per_1k_requests_usd:.3f} per 1,000 requests)",
         f"  Estimated p95 latency: {top.p95_latency_ms:.0f}ms",
         f"  Estimated quality impact: {top.quality_delta_pct:+.1f}% vs full precision",
