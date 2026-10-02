@@ -1,0 +1,201 @@
+"""
+Isolated scan workspaces. Each scan gets a fresh private directory (mode 0700),
+removed when it ends. Source arrives by a shallow git fetch or from a checked
+zip, and nothing in it is executed.
+
+git
+  - one commit, fetched shallow
+  - no hooks, no filters (LFS is skipped), no submodules
+  - symlinks checked out as plain files
+  - https only (file:// only when a test allows it)
+  - no user or system git config
+  - the token passed through the environment as an Authorization header,
+    never in the URL, argv or .git/config
+  - .git removed after checkout
+
+zip
+  - no entry may escape the directory (absolute paths, .., drive letters)
+  - symlinks, special files and encrypted entries are refused
+  - at most MAX_FILES entries and MAX_UNPACKED_BYTES, counted while
+    extracting rather than trusted from the headers
+
+snapshot() zips what was scanned, deterministically (sorted, fixed
+timestamps). Its SHA-256 is the content hash a run records, and the archive
+is what a correction's test case replays.
+"""
+from __future__ import annotations
+
+import base64
+import hashlib
+import io
+import os
+import re
+import shutil
+import stat
+import subprocess
+import tempfile
+import zipfile
+from collections.abc import Iterator
+from contextlib import contextmanager
+from pathlib import Path, PurePosixPath
+
+from orbis.connect import secrets as secret_registry
+from orbis.detect.files import list_files
+
+MAX_UPLOAD_BYTES = 200 * 1024 * 1024
+MAX_UNPACKED_BYTES = 1024 * 1024 * 1024
+MAX_FILES = 100_000
+GIT_TIMEOUT = 600
+
+
+class SourceError(ValueError):
+    pass
+
+
+def _redact(text: str) -> str:
+    for value in secret_registry.known():
+        text = text.replace(value, "[redacted]")
+    return text
+
+
+@contextmanager
+def workspace(root: str | None = None) -> Iterator[Path]:
+    path = Path(tempfile.mkdtemp(prefix="orbis-scan-", dir=root))
+    os.chmod(path, 0o700)
+    try:
+        yield path
+    finally:
+        shutil.rmtree(path, ignore_errors=True)
+
+
+# --- git ----------------------------------------------------------------------------
+
+def git_fetch(dest: Path, url: str, ref: str, *, token: str | None = None, allow_file: bool = False) -> str:
+    """Check out `ref` (a commit SHA or a branch) of `url` into `dest`; return the commit SHA."""
+    if not url.startswith("https://") and not (allow_file and url.startswith("file://")):
+        raise SourceError(f"only https:// repositories can be fetched, not {url.split(':', 1)[0]}://")
+    dest.mkdir(parents=True)
+    home = dest.parent / ".git-home"
+    home.mkdir(exist_ok=True)
+    config = [
+        ("core.hooksPath", os.devnull), ("core.symlinks", "false"), ("core.fsmonitor", "false"),
+        ("protocol.allow", "never"), ("protocol.https.allow", "always"), ("submodule.recurse", "false"),
+        ("filter.lfs.smudge", ""), ("filter.lfs.process", ""), ("filter.lfs.required", "false"),
+        ("credential.helper", ""), ("advice.detachedHead", "false"), ("init.defaultBranch", "main"),
+    ]
+    if allow_file:
+        config.append(("protocol.file.allow", "always"))
+    if token:
+        basic = base64.b64encode(f"x-access-token:{token}".encode()).decode()
+        config.append(("http.extraHeader", f"Authorization: Basic {basic}"))
+    env = {"PATH": os.environ.get("PATH", "/usr/bin:/bin"), "HOME": str(home), "LANG": "C",
+           "GIT_CONFIG_NOSYSTEM": "1", "GIT_CONFIG_GLOBAL": os.devnull, "GIT_TERMINAL_PROMPT": "0",
+           "GIT_LFS_SKIP_SMUDGE": "1", "GIT_CONFIG_COUNT": str(len(config))}
+    for i, (key, value) in enumerate(config):
+        env[f"GIT_CONFIG_KEY_{i}"], env[f"GIT_CONFIG_VALUE_{i}"] = key, value
+
+    def git(*args: str) -> str:
+        done = subprocess.run(["git", *args], cwd=dest, env=env, capture_output=True, text=True,
+                              timeout=GIT_TIMEOUT, check=False)
+        if done.returncode != 0:
+            raise SourceError(f"git {args[0]} failed: {_redact(done.stderr.strip())[-400:]}")
+        return done.stdout.strip()
+
+    git("init", "-q")
+    git("fetch", "--depth=1", "--no-tags", "--no-recurse-submodules", "--quiet", url, ref)
+    git("checkout", "-q", "--no-recurse-submodules", "FETCH_HEAD")
+    commit = git("rev-parse", "HEAD")
+    shutil.rmtree(dest / ".git")
+    return commit
+
+
+# --- zip ----------------------------------------------------------------------------
+
+def _entries(data: bytes) -> tuple[zipfile.ZipFile, list[zipfile.ZipInfo]]:
+    if len(data) > MAX_UPLOAD_BYTES:
+        raise SourceError(f"the archive is over {MAX_UPLOAD_BYTES // (1024 * 1024)} MB")
+    try:
+        archive = zipfile.ZipFile(io.BytesIO(data))
+    except zipfile.BadZipFile:
+        raise SourceError("not a zip archive") from None
+    infos = archive.infolist()
+    if len(infos) > MAX_FILES:
+        raise SourceError(f"the archive has more than {MAX_FILES} entries")
+    total = 0
+    for info in infos:
+        name = info.filename
+        kind = stat.S_IFMT(info.external_attr >> 16)
+        if kind == stat.S_IFLNK:
+            raise SourceError(f"{name}: symlinks aren't allowed in an upload")
+        if kind not in (0, stat.S_IFREG, stat.S_IFDIR):
+            raise SourceError(f"{name}: only regular files and directories are allowed")
+        if info.flag_bits & 0x1:
+            raise SourceError(f"{name}: encrypted entries aren't supported")
+        parts = PurePosixPath(name.replace("\\", "/")).parts
+        if name.startswith(("/", "\\")) or re.match(r"^[A-Za-z]:", name) or ".." in parts:
+            raise SourceError(f"{name}: the path leaves the archive")
+        total += info.file_size
+    if total > MAX_UNPACKED_BYTES:
+        raise SourceError(f"the archive unpacks to more than {MAX_UNPACKED_BYTES // (1024 * 1024)} MB")
+    return archive, infos
+
+
+def check_zip(data: bytes) -> int:
+    """Validate an upload without unpacking it; the number of files in it."""
+    _archive, infos = _entries(data)
+    files = sum(1 for i in infos if not i.is_dir())
+    if not files:
+        raise SourceError("the archive is empty")
+    return files
+
+
+def extract_zip(data: bytes, dest: Path) -> None:
+    """Unpack into `dest`, dropping a single top-level directory (as GitHub's zipballs have)."""
+    archive, infos = _entries(data)
+    names = [i.filename.replace("\\", "/") for i in infos if not i.is_dir()]
+    tops = {n.split("/", 1)[0] for n in names}
+    strip = f"{tops.pop()}/" if len(tops) == 1 and all("/" in n for n in names) else ""
+    dest.mkdir(parents=True, exist_ok=True)
+    root = dest.resolve()
+    written = 0
+    for info in infos:
+        if info.is_dir():
+            continue
+        rel = info.filename.replace("\\", "/").removeprefix(strip)
+        target = (root / rel).resolve()
+        if root not in target.parents:
+            raise SourceError(f"{info.filename}: the path leaves the archive")
+        target.parent.mkdir(parents=True, exist_ok=True)
+        with archive.open(info) as source, open(target, "xb") as out:
+            while chunk := source.read(1 << 20):
+                written += len(chunk)
+                if written > MAX_UNPACKED_BYTES:
+                    raise SourceError(f"the archive unpacks to more than {MAX_UNPACKED_BYTES // (1024 * 1024)} MB")
+                out.write(chunk)
+
+
+# --- snapshot -----------------------------------------------------------------------
+
+def snapshot(root: Path) -> tuple[bytes, str]:
+    """A deterministic zip of the files the detectors read, and its SHA-256."""
+    files = list_files(root)
+    buffer = io.BytesIO()
+    with zipfile.ZipFile(buffer, "w", zipfile.ZIP_DEFLATED) as archive:
+        for rel in files.paths:
+            info = zipfile.ZipInfo(rel, date_time=(1980, 1, 1, 0, 0, 0))
+            info.external_attr = 0o644 << 16
+            info.compress_type = zipfile.ZIP_DEFLATED
+            archive.writestr(info, (files.root / rel).read_bytes())
+    data = buffer.getvalue()
+    return data, hashlib.sha256(data).hexdigest()
+
+
+def snapshot_files(data: bytes) -> list[str]:
+    return [i.filename for i in zipfile.ZipFile(io.BytesIO(data)).infolist() if not i.is_dir()]
+
+
+def snapshot_text(data: bytes, rel: str) -> str | None:
+    try:
+        return zipfile.ZipFile(io.BytesIO(data)).read(rel).decode("utf-8", errors="replace")
+    except KeyError:
+        return None

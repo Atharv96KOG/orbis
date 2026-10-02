@@ -1,0 +1,11 @@
+description: Anthropic SDK; the model is an env var whose value .env.example sets.
+negative: false
+call_sites:
+- file: support/agent.py
+  line: 10
+  provider: anthropic
+  model: claude-3-5-sonnet-20241022
+- file: support/agent.py
+  line: 19
+  provider: anthropic
+  model: claude-3-5-haiku-20241022

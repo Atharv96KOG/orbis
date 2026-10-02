@@ -1,0 +1,242 @@
+# Orbis detection rules: Python. See orbis/detect/semgrep.py for how they're read.
+#
+# metadata.kind:     client (an SDK client is built), call (a request to a model, or the
+#                    framework object bound to one), http (an HTTP call: kept only if its
+#                    URL resolves to a provider endpoint)
+# metadata.provider: the provider the SDK means, before the client's base URL is resolved
+# metadata.imports:  a call is kept only if its file mentions one of these (or its receiver
+#                    is a known client, or its service depends on the SDK): guards against
+#                    look-alike method names
+# The message carries the receiver ($C) between markers, since Semgrep's JSON output
+# doesn't include metavariable bindings without a login.
+rules:
+  # --- clients --------------------------------------------------------------
+  - id: py-openai-client
+    languages: [python]
+    severity: INFO
+    message: "⟦C⟧$C⟦/C⟧"
+    metadata: {kind: client, provider: openai}
+    pattern-either:
+      - pattern: $C = openai.OpenAI(...)
+      - pattern: $C = openai.AsyncOpenAI(...)
+  - id: py-azure-openai-client
+    languages: [python]
+    severity: INFO
+    message: "⟦C⟧$C⟦/C⟧"
+    metadata: {kind: client, provider: azure_openai}
+    pattern-either:
+      - pattern: $C = openai.AzureOpenAI(...)
+      - pattern: $C = openai.AsyncAzureOpenAI(...)
+  - id: py-anthropic-client
+    languages: [python]
+    severity: INFO
+    message: "⟦C⟧$C⟦/C⟧"
+    metadata: {kind: client, provider: anthropic}
+    pattern-either:
+      - pattern: $C = anthropic.Anthropic(...)
+      - pattern: $C = anthropic.AsyncAnthropic(...)
+  - id: py-anthropic-bedrock-client
+    languages: [python]
+    severity: INFO
+    message: "⟦C⟧$C⟦/C⟧"
+    metadata: {kind: client, provider: bedrock}
+    pattern-either:
+      - pattern: $C = anthropic.AnthropicBedrock(...)
+      - pattern: $C = anthropic.AsyncAnthropicBedrock(...)
+  - id: py-anthropic-vertex-client
+    languages: [python]
+    severity: INFO
+    message: "⟦C⟧$C⟦/C⟧"
+    metadata: {kind: client, provider: google}
+    pattern-either:
+      - pattern: $C = anthropic.AnthropicVertex(...)
+      - pattern: $C = anthropic.AsyncAnthropicVertex(...)
+  - id: py-genai-client
+    languages: [python]
+    severity: INFO
+    message: "⟦C⟧$C⟦/C⟧"
+    metadata: {kind: client, provider: google}
+    pattern: $C = google.genai.Client(...)
+
+  # --- SDK calls --------------------------------------------------------------
+  - id: py-openai-call
+    languages: [python]
+    severity: INFO
+    message: "⟦C⟧$C⟦/C⟧"
+    metadata: {kind: call, provider: openai, imports: [openai]}
+    pattern-either:
+      - pattern: $C.chat.completions.create(...)
+      - pattern: $C.chat.completions.parse(...)
+      - pattern: $C.chat.completions.stream(...)
+      - pattern: $C.beta.chat.completions.parse(...)
+      - pattern: $C.beta.chat.completions.stream(...)
+      - pattern: $C.responses.create(...)
+      - pattern: $C.responses.parse(...)
+      - pattern: $C.responses.stream(...)
+      - pattern: $C.completions.create(...)
+      - pattern: $C.embeddings.create(...)
+  - id: py-openai-legacy-call
+    languages: [python]
+    severity: INFO
+    message: "⟦C⟧openai⟦/C⟧"
+    metadata: {kind: call, provider: openai}
+    pattern-either:
+      - pattern: openai.ChatCompletion.create(...)
+      - pattern: openai.ChatCompletion.acreate(...)
+      - pattern: openai.Completion.create(...)
+      - pattern: openai.Embedding.create(...)
+  - id: py-anthropic-call
+    languages: [python]
+    severity: INFO
+    message: "⟦C⟧$C⟦/C⟧"
+    metadata: {kind: call, provider: anthropic, imports: [anthropic]}
+    pattern-either:
+      - pattern: $C.messages.create(...)
+      - pattern: $C.messages.stream(...)
+      - pattern: $C.beta.messages.create(...)
+      - pattern: $C.beta.messages.stream(...)
+  - id: py-genai-call
+    languages: [python]
+    severity: INFO
+    message: "⟦C⟧$C⟦/C⟧"
+    metadata: {kind: call, provider: google, imports: [google.genai, "from google import genai"]}
+    pattern-either:
+      - pattern: $C.models.generate_content(...)
+      - pattern: $C.models.generate_content_stream(...)
+      - pattern: $C.aio.models.generate_content(...)
+      - pattern: $C.aio.models.generate_content_stream(...)
+      - pattern: $C.models.embed_content(...)
+  - id: py-genai-legacy-model
+    languages: [python]
+    severity: INFO
+    message: "⟦C⟧⟦/C⟧"
+    metadata: {kind: call, provider: google}
+    pattern: google.generativeai.GenerativeModel(...)
+  - id: py-bedrock-call
+    languages: [python]
+    severity: INFO
+    message: "⟦C⟧$C⟦/C⟧"
+    metadata: {kind: call, provider: bedrock}
+    pattern-either:  # modelId= is specific to the Bedrock runtime API
+      - pattern: $C.invoke_model(..., modelId=$M, ...)
+      - pattern: $C.invoke_model_with_response_stream(..., modelId=$M, ...)
+      - pattern: $C.converse(..., modelId=$M, ...)
+      - pattern: $C.converse_stream(..., modelId=$M, ...)
+
+  # --- frameworks: the object that binds a provider and a model ---------------
+  - id: py-langchain-openai
+    languages: [python]
+    severity: INFO
+    message: "⟦C⟧⟦/C⟧"
+    metadata: {kind: call, provider: openai}
+    pattern-either:
+      - pattern: langchain_openai.ChatOpenAI(...)
+      - pattern: langchain_openai.OpenAIEmbeddings(...)
+      - pattern: langchain_community.chat_models.ChatOpenAI(...)
+  - id: py-langchain-azure-openai
+    languages: [python]
+    severity: INFO
+    message: "⟦C⟧⟦/C⟧"
+    metadata: {kind: call, provider: azure_openai}
+    pattern-either:
+      - pattern: langchain_openai.AzureChatOpenAI(...)
+      - pattern: langchain_openai.AzureOpenAIEmbeddings(...)
+  - id: py-langchain-anthropic
+    languages: [python]
+    severity: INFO
+    message: "⟦C⟧⟦/C⟧"
+    metadata: {kind: call, provider: anthropic}
+    pattern: langchain_anthropic.ChatAnthropic(...)
+  - id: py-langchain-bedrock
+    languages: [python]
+    severity: INFO
+    message: "⟦C⟧⟦/C⟧"
+    metadata: {kind: call, provider: bedrock}
+    pattern-either:
+      - pattern: langchain_aws.ChatBedrock(...)
+      - pattern: langchain_aws.ChatBedrockConverse(...)
+  - id: py-langchain-google
+    languages: [python]
+    severity: INFO
+    message: "⟦C⟧⟦/C⟧"
+    metadata: {kind: call, provider: google}
+    pattern-either:
+      - pattern: langchain_google_genai.ChatGoogleGenerativeAI(...)
+      - pattern: langchain_google_vertexai.ChatVertexAI(...)
+  - id: py-langchain-init-chat-model
+    languages: [python]
+    severity: INFO
+    message: "⟦C⟧⟦/C⟧"
+    metadata: {kind: call, provider: unknown}
+    pattern-either:
+      - pattern: langchain.chat_models.init_chat_model(...)
+      - pattern: langchain.chat_models.base.init_chat_model(...)
+  - id: py-llama-index-llm
+    languages: [python]
+    severity: INFO
+    message: "⟦C⟧⟦/C⟧"
+    metadata: {kind: call, provider: openai}
+    pattern: llama_index.llms.openai.OpenAI(...)
+  - id: py-llama-index-anthropic
+    languages: [python]
+    severity: INFO
+    message: "⟦C⟧⟦/C⟧"
+    metadata: {kind: call, provider: anthropic}
+    pattern: llama_index.llms.anthropic.Anthropic(...)
+  - id: py-llama-index-bedrock
+    languages: [python]
+    severity: INFO
+    message: "⟦C⟧⟦/C⟧"
+    metadata: {kind: call, provider: bedrock}
+    pattern-either:
+      - pattern: llama_index.llms.bedrock_converse.BedrockConverse(...)
+      - pattern: llama_index.llms.bedrock.Bedrock(...)
+  - id: py-llama-index-google
+    languages: [python]
+    severity: INFO
+    message: "⟦C⟧⟦/C⟧"
+    metadata: {kind: call, provider: google}
+    pattern-either:
+      - pattern: llama_index.llms.gemini.Gemini(...)
+      - pattern: llama_index.llms.google_genai.GoogleGenAI(...)
+  - id: py-llama-index-azure-openai
+    languages: [python]
+    severity: INFO
+    message: "⟦C⟧⟦/C⟧"
+    metadata: {kind: call, provider: azure_openai}
+    pattern: llama_index.llms.azure_openai.AzureOpenAI(...)
+  - id: py-llama-index-openai-like
+    languages: [python]
+    severity: INFO
+    message: "⟦C⟧⟦/C⟧"
+    metadata: {kind: call, provider: self_hosted}
+    pattern: llama_index.llms.openai_like.OpenAILike(...)
+  - id: py-litellm-call
+    languages: [python]
+    severity: INFO
+    message: "⟦C⟧⟦/C⟧"
+    metadata: {kind: call, provider: unknown}
+    pattern-either:
+      - pattern: litellm.completion(...)
+      - pattern: litellm.acompletion(...)
+      - pattern: litellm.embedding(...)
+      - pattern: litellm.aembedding(...)
+  - id: py-vllm-offline
+    languages: [python]
+    severity: INFO
+    message: "⟦C⟧⟦/C⟧"
+    metadata: {kind: call, provider: vllm}
+    pattern: vllm.LLM(...)
+
+  # --- raw HTTP -----------------------------------------------------------------
+  - id: py-http-call
+    languages: [python]
+    severity: INFO
+    message: "⟦C⟧⟦/C⟧"
+    metadata: {kind: http, provider: unknown}
+    pattern-either:
+      - pattern: requests.$METHOD(...)
+      - pattern: httpx.$METHOD(...)
+      - pattern: $SESSION.post(...)
+      - pattern: $SESSION.request(...)
+      - pattern: urllib.request.Request(...)

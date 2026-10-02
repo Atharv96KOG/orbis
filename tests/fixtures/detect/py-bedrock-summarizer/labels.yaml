@@ -1,0 +1,11 @@
+description: boto3 bedrock-runtime converse and invoke_model, next to an S3 client; IAM grants in Terraform.
+negative: false
+call_sites:
+- file: summarizer/handler.py
+  line: 12
+  provider: bedrock
+  model: anthropic.claude-3-haiku-20240307-v1:0
+- file: summarizer/handler.py
+  line: 20
+  provider: bedrock
+  model: amazon.titan-embed-text-v2:0

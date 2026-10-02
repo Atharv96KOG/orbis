@@ -1,0 +1,11 @@
+{
+  "name": "notes-app",
+  "private": true,
+  "dependencies": {
+    "@ai-sdk/anthropic": "^1.0.0",
+    "@ai-sdk/openai": "^1.0.0",
+    "@ai-sdk/openai-compatible": "^0.1.0",
+    "ai": "^4.0.0",
+    "next": "15.0.0"
+  }
+}

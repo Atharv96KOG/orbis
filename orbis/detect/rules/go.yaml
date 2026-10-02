@@ -1,0 +1,52 @@
+# Orbis detection rules: Go. Same conventions as python.yaml.
+rules:
+  - id: go-openai-call
+    languages: [go]
+    severity: INFO
+    message: "⟦C⟧$C⟦/C⟧"
+    metadata: {kind: call, provider: openai, imports: [github.com/openai/openai-go, github.com/sashabaranov/go-openai]}
+    pattern-either:
+      - pattern: $C.Chat.Completions.New(...)
+      - pattern: $C.Chat.Completions.NewStreaming(...)
+      - pattern: $C.Responses.New(...)
+      - pattern: $C.Embeddings.New(...)
+      - pattern: $C.CreateChatCompletion(...)
+      - pattern: $C.CreateChatCompletionStream(...)
+      - pattern: $C.CreateCompletion(...)
+      - pattern: $C.CreateEmbeddings(...)
+  - id: go-anthropic-call
+    languages: [go]
+    severity: INFO
+    message: "⟦C⟧$C⟦/C⟧"
+    metadata: {kind: call, provider: anthropic, imports: [github.com/anthropics/anthropic-sdk-go]}
+    pattern-either:
+      - pattern: $C.Messages.New(...)
+      - pattern: $C.Messages.NewStreaming(...)
+  - id: go-genai-call
+    languages: [go]
+    severity: INFO
+    message: "⟦C⟧$C⟦/C⟧"
+    metadata: {kind: call, provider: google, imports: [google.golang.org/genai, github.com/google/generative-ai-go]}
+    pattern-either:
+      - pattern: $C.Models.GenerateContent(...)
+      - pattern: $C.Models.GenerateContentStream(...)
+      - pattern: $C.GenerativeModel(...)
+  - id: go-bedrock-call
+    languages: [go]
+    severity: INFO
+    message: "⟦C⟧$C⟦/C⟧"
+    metadata: {kind: call, provider: bedrock, imports: [github.com/aws/aws-sdk-go-v2/service/bedrockruntime]}
+    pattern-either:
+      - pattern: $C.InvokeModel(...)
+      - pattern: $C.InvokeModelWithResponseStream(...)
+      - pattern: $C.Converse(...)
+      - pattern: $C.ConverseStream(...)
+  - id: go-http-call
+    languages: [go]
+    severity: INFO
+    message: "⟦C⟧⟦/C⟧"
+    metadata: {kind: http, provider: unknown}
+    pattern-either:
+      - pattern: http.NewRequest(...)
+      - pattern: http.NewRequestWithContext(...)
+      - pattern: http.Post(...)

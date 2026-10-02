@@ -1,0 +1,43 @@
+# Orbis detection rules: Java. Same conventions as python.yaml.
+rules:
+  - id: java-openai-call
+    languages: [java]
+    severity: INFO
+    message: "⟦C⟧$C⟦/C⟧"
+    metadata: {kind: call, provider: openai, imports: [com.openai]}
+    pattern-either:
+      - pattern: $C.chat().completions().create(...)
+      - pattern: $C.responses().create(...)
+      - pattern: $C.completions().create(...)
+      - pattern: $C.embeddings().create(...)
+  - id: java-anthropic-call
+    languages: [java]
+    severity: INFO
+    message: "⟦C⟧$C⟦/C⟧"
+    metadata: {kind: call, provider: anthropic, imports: [com.anthropic]}
+    pattern-either:
+      - pattern: $C.messages().create(...)
+      - pattern: $C.messages().createStreaming(...)
+  - id: java-genai-call
+    languages: [java]
+    severity: INFO
+    message: "⟦C⟧$C⟦/C⟧"
+    metadata: {kind: call, provider: google, imports: [com.google.genai]}
+    pattern-either:
+      - pattern: $C.models.generateContent(...)
+      - pattern: $C.models.generateContentStream(...)
+  - id: java-bedrock-call
+    languages: [java]
+    severity: INFO
+    message: "⟦C⟧$C⟦/C⟧"
+    metadata: {kind: call, provider: bedrock, imports: [software.amazon.awssdk.services.bedrockruntime]}
+    pattern-either:
+      - pattern: $C.invokeModel(...)
+      - pattern: $C.converse(...)
+      - pattern: $C.converseStream(...)
+  - id: java-http-call
+    languages: [java]
+    severity: INFO
+    message: "⟦C⟧⟦/C⟧"
+    metadata: {kind: http, provider: unknown}
+    pattern: URI.create(...)

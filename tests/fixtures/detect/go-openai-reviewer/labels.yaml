@@ -1,0 +1,7 @@
+description: Go service on openai-go; the model is an SDK constant.
+negative: false
+call_sites:
+- file: internal/review/review.go
+  line: 16
+  provider: openai
+  model: gpt-4o-mini

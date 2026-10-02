@@ -1,0 +1,15 @@
+description: LangChain chat models and embeddings for OpenAI and Anthropic.
+negative: false
+call_sites:
+- file: rag/chain.py
+  line: 5
+  provider: openai
+  model: gpt-4o
+- file: rag/chain.py
+  line: 6
+  provider: anthropic
+  model: claude-3-5-sonnet-latest
+- file: rag/chain.py
+  line: 7
+  provider: openai
+  model: text-embedding-3-large

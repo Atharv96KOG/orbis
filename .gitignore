@@ -1,6 +1,9 @@
 # orbis-connect's default output directory
 orbis-output/
 
+# the platform's local database and object store (ORBIS_DATABASE_URL / ORBIS_OBJECT_STORE defaults)
+orbis-data/
+
 # local environments and tool caches
 .venv/
 __pycache__/

@@ -1,0 +1,144 @@
+# Orbis detection rules: JavaScript and TypeScript. Same conventions as python.yaml.
+rules:
+  # --- clients --------------------------------------------------------------
+  - id: js-openai-client
+    languages: [javascript, typescript]
+    severity: INFO
+    message: "⟦C⟧$C⟦/C⟧"
+    metadata: {kind: client, provider: openai}
+    pattern: $C = new OpenAI(...)
+  - id: js-azure-openai-client
+    languages: [javascript, typescript]
+    severity: INFO
+    message: "⟦C⟧$C⟦/C⟧"
+    metadata: {kind: client, provider: azure_openai}
+    pattern: $C = new AzureOpenAI(...)
+  - id: js-anthropic-client
+    languages: [javascript, typescript]
+    severity: INFO
+    message: "⟦C⟧$C⟦/C⟧"
+    metadata: {kind: client, provider: anthropic}
+    pattern: $C = new Anthropic(...)
+  - id: js-anthropic-bedrock-client
+    languages: [javascript, typescript]
+    severity: INFO
+    message: "⟦C⟧$C⟦/C⟧"
+    metadata: {kind: client, provider: bedrock}
+    pattern: $C = new AnthropicBedrock(...)
+  - id: js-genai-client
+    languages: [javascript, typescript]
+    severity: INFO
+    message: "⟦C⟧$C⟦/C⟧"
+    metadata: {kind: client, provider: google}
+    pattern: $C = new GoogleGenAI(...)
+
+  # --- SDK calls --------------------------------------------------------------
+  - id: js-openai-call
+    languages: [javascript, typescript]
+    severity: INFO
+    message: "⟦C⟧$C⟦/C⟧"
+    metadata: {kind: call, provider: openai, imports: [openai]}
+    pattern-either:
+      - pattern: $C.chat.completions.create(...)
+      - pattern: $C.chat.completions.parse(...)
+      - pattern: $C.chat.completions.stream(...)
+      - pattern: $C.beta.chat.completions.parse(...)
+      - pattern: $C.responses.create(...)
+      - pattern: $C.responses.stream(...)
+      - pattern: $C.completions.create(...)
+      - pattern: $C.embeddings.create(...)
+  - id: js-anthropic-call
+    languages: [javascript, typescript]
+    severity: INFO
+    message: "⟦C⟧$C⟦/C⟧"
+    metadata: {kind: call, provider: anthropic, imports: ["@anthropic-ai/sdk"]}
+    pattern-either:
+      - pattern: $C.messages.create(...)
+      - pattern: $C.messages.stream(...)
+      - pattern: $C.beta.messages.create(...)
+  - id: js-genai-call
+    languages: [javascript, typescript]
+    severity: INFO
+    message: "⟦C⟧$C⟦/C⟧"
+    metadata: {kind: call, provider: google, imports: ["@google/genai"]}
+    pattern-either:
+      - pattern: $C.models.generateContent(...)
+      - pattern: $C.models.generateContentStream(...)
+      - pattern: $C.models.embedContent(...)
+  - id: js-genai-legacy-model
+    languages: [javascript, typescript]
+    severity: INFO
+    message: "⟦C⟧$C⟦/C⟧"
+    metadata: {kind: call, provider: google, imports: ["@google/generative-ai"]}
+    pattern: $C.getGenerativeModel(...)
+  - id: js-bedrock-call
+    languages: [javascript, typescript]
+    severity: INFO
+    message: "⟦C⟧⟦/C⟧"
+    metadata: {kind: call, provider: bedrock}
+    pattern-either:
+      - pattern: new InvokeModelCommand(...)
+      - pattern: new InvokeModelWithResponseStreamCommand(...)
+      - pattern: new ConverseCommand(...)
+      - pattern: new ConverseStreamCommand(...)
+
+  # --- frameworks -------------------------------------------------------------
+  - id: js-ai-sdk-call  # the provider and model come from the model: field
+    languages: [javascript, typescript]
+    severity: INFO
+    message: "⟦C⟧⟦/C⟧"
+    metadata: {kind: call, provider: unknown}
+    pattern-either:
+      - pattern: generateText(...)
+      - pattern: streamText(...)
+      - pattern: generateObject(...)
+      - pattern: streamObject(...)
+      - pattern: embed(...)
+      - pattern: embedMany(...)
+  - id: js-langchain-openai
+    languages: [javascript, typescript]
+    severity: INFO
+    message: "⟦C⟧⟦/C⟧"
+    metadata: {kind: call, provider: openai}
+    pattern-either:
+      - pattern: new ChatOpenAI(...)
+      - pattern: new OpenAIEmbeddings(...)
+  - id: js-langchain-azure-openai
+    languages: [javascript, typescript]
+    severity: INFO
+    message: "⟦C⟧⟦/C⟧"
+    metadata: {kind: call, provider: azure_openai}
+    pattern: new AzureChatOpenAI(...)
+  - id: js-langchain-anthropic
+    languages: [javascript, typescript]
+    severity: INFO
+    message: "⟦C⟧⟦/C⟧"
+    metadata: {kind: call, provider: anthropic}
+    pattern: new ChatAnthropic(...)
+  - id: js-langchain-bedrock
+    languages: [javascript, typescript]
+    severity: INFO
+    message: "⟦C⟧⟦/C⟧"
+    metadata: {kind: call, provider: bedrock}
+    pattern-either:
+      - pattern: new ChatBedrockConverse(...)
+      - pattern: new BedrockChat(...)
+  - id: js-langchain-google
+    languages: [javascript, typescript]
+    severity: INFO
+    message: "⟦C⟧⟦/C⟧"
+    metadata: {kind: call, provider: google}
+    pattern-either:
+      - pattern: new ChatGoogleGenerativeAI(...)
+      - pattern: new ChatVertexAI(...)
+
+  # --- raw HTTP -----------------------------------------------------------------
+  - id: js-http-call
+    languages: [javascript, typescript]
+    severity: INFO
+    message: "⟦C⟧⟦/C⟧"
+    metadata: {kind: http, provider: unknown}
+    pattern-either:
+      - pattern: fetch(...)
+      - pattern: axios.$METHOD(...)
+      - pattern: axios(...)

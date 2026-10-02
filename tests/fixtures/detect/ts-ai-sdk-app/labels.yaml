@@ -1,0 +1,11 @@
+description: Next.js routes on the Vercel AI SDK; a third call goes to a local OpenAI-compatible server.
+negative: false
+call_sites:
+- file: app/api/chat/route.ts
+  line: 6
+  provider: openai
+  model: gpt-4o
+- file: app/api/title/route.ts
+  line: 8
+  provider: anthropic
+  model: claude-3-5-haiku-latest

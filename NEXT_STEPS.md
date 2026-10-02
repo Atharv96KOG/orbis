@@ -1,5 +1,38 @@
 # Next steps, in priority order
 
+## Milestone status (IMPLEMENTATION_PLAN.md)
+
+- **M0, the platform: built** (`orbis/platform`, `orbis/worker.py`; see
+  `orbis/platform/README.md`). Its parts:
+  - the FastAPI app, with SQLAlchemy 2 models and Alembic migrations, configured
+    through `ORBIS_DATABASE_URL`
+  - the eight core tables
+  - the provenance `Value`
+  - the stage state machine, with stale-marking and recorded inputs per run
+  - the DB-backed job queue: a thread locally, or `python -m orbis.worker`
+  - credentials encrypted at rest, with every use audit-logged
+  - a local object store
+  - the web shell: project list and stage rail
+  
+  Still stubbed: OAuth is a stub, and no stage has an executor; Discovered's
+  arrives with M1.
+- **M1, discovery: built, except SCIP** (`orbis/detect`,
+  `orbis/platform/discovery.py`; see `orbis/detect/README.md`). Its parts:
+  - repository access: the read-only GitHub App, with zip upload as fallback
+  - scans of a fresh clone in an isolated workspace, with nothing executed
+  - detection layers: dependency manifests, the versioned Semgrep ruleset,
+    config and IaC, model resolution, self-hosted engines
+  - Detection records grouped by service
+  - the confirm/correct/add API, which saves every correction as a detector
+    test case
+  - the eval harness: 13 labeled fixture repos (3 negative), scoring 100%
+    recall, precision and model resolution
+  
+  Next in M1:
+  - SCIP resolution for cross-file clients
+  - growing the fixture set toward the plan's 50 open-source repos
+  - a confirm UI on the stage panel
+
 ## 1. Wire real Vidur (highest priority, biggest credibility gap)
 
 `orbis/sim/llm_serving.py` is the one module in this codebase that is a

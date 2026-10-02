@@ -1,0 +1,6 @@
+description: 'NEGATIVE: the OpenAI SDK pointed at a vLLM container by compose env. Not frontier usage.'
+negative: true
+call_sites: []
+engines:
+- provider: vllm
+  model: meta-llama/Llama-3.1-8B-Instruct

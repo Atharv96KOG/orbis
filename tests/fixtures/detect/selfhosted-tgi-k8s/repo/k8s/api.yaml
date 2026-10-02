@@ -1,0 +1,16 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: completion-api
+spec:
+  template:
+    spec:
+      containers:
+        - name: api
+          image: ghcr.io/acme/completion-api:2.1.0
+          env:
+            - name: OPENAI_BASE_URL
+              value: http://tgi.llm.svc.cluster.local/v1
+            - name: OPENAI_API_KEY
+              valueFrom:
+                secretKeyRef: {name: tgi, key: token}
