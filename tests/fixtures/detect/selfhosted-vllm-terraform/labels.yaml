@@ -1,0 +1,5 @@
+description: 'NEGATIVE: the OpenAI SDK pointed at a vLLM service, the base URL set only in Terraform state (a
+  kubernetes_deployment env). The state also sets OPENAI_API_KEY=EMPTY. Not frontier usage.'
+negative: true
+call_sites: []
+engines: []

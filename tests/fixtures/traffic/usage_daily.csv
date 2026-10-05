@@ -1,0 +1,6 @@
+date,model,n_requests,n_context_tokens_total,n_generated_tokens_total,cost_usd,project
+2026-09-01,gpt-4o-mini-2024-07-18,1000,1300000,200000,0.31,checkout
+2026-09-02,gpt-4o-mini-2024-07-18,1100,1400000,210000,0.34,checkout
+2026-09-03,gpt-4o-mini-2024-07-18,,1350000,205000,0.33,checkout
+not-a-date,gpt-4o-mini,10,10,10,0.1,checkout
+2026-09-04,gpt-4o-mini-2024-07-18,abc,1,1,0.1,checkout

@@ -26,10 +26,11 @@ def test_a_call_site_becomes_an_endpoint_and_a_calls_edge_from_its_module():
     [endpoint] = out["entities"]
     assert (endpoint["id"], endpoint["type"], endpoint["name"]) == (endpoint_id("openai"), "inference", "OpenAI API")
     assert endpoint["properties"] | {} == {"kind": "inference_endpoint", "provider": "openai", "frontier": True,
-                                           "models": ["gpt-4.1"], "call_sites": 1}
+                                           "models": ["gpt-4.1"], "call_sites": 1, "used_as": ["Text generation"]}
     [edge] = out["relationships"]
     assert (edge["source_entity"], edge["relationship_type"], edge["target_entity"]) == ("m1", "CALLS", endpoint["id"])
-    assert edge["evidence"][:2] == ["apps/chat/src/llm_client.py:126", "model gpt-4.1"]
+    assert edge["evidence"][:3] == ["apps/chat/src/llm_client.py:126", "model gpt-4.1", "used as: Text generation"]
+    assert edge["use"] == "Text generation" and out["inference"]["call_sites"][0]["use"] == "Text generation"
     # the path: the endpoint, the module that calls it, the service that runs it, and self-hosted serving
     assert out["inference"]["nodes"] == sorted(["inference:openai", "m1", "s1", "s2"])
     [site] = out["inference"]["call_sites"]

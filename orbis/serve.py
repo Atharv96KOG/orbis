@@ -2,6 +2,7 @@
 orbis-serve: discovery on this machine, then the one Orbis server.
 
   ./orbis-serve --config orbis-connect.yaml [--repo PATH] [--name NAME] [--port 8008]
+                [--evidence KIND=PATH ...]
 
 1. Discovery, before the server starts:
    - orbis-connect maps the system: AWS, Terraform, GitHub and the repository's
@@ -9,8 +10,14 @@ orbis-serve: discovery on this machine, then the one Orbis server.
    - orbis.detect finds the frontier model API calls in the repository's local
      checkout: --repo, else the twin connector's root. The result is recorded
      as the project's Discovered run. If nothing has changed since the last
-     run (same commit, same files, same Orbis), that run is kept, so later
-     phases don't go stale on a restart.
+     run (same commit, same files, same evidence, same Orbis), that run is
+     kept, so later phases don't go stale on a restart.
+   - --evidence KIND=PATH (repeatable) stores a file as the project's evidence
+     first (orbis.platform.evidence): runtime evidence such as
+     otel_traces=traces.jsonl, dns_logs=resolver.log, egress_logs=envoy.log,
+     terraform_json=plan.json, service_aliases=aliases.json or
+     cost_allocation=allocation.json is read by discovery; the other kinds by
+     the phases after it.
 2. The server, on 127.0.0.1 only and with no sign-in:
    - the identity graph at /
    - the phases after discovery at /phases, where you run them (in the
@@ -57,11 +64,29 @@ def port_free(port: int) -> bool:
     return True
 
 
-def discover(settings, repo: Path, name: str, repo_url: str | None):
+def parse_evidence(values: list[str]) -> list[tuple[str, Path]]:
+    """--evidence KIND=PATH values as (kind, path); ValueError says what's wrong with one."""
+    from orbis.platform.models import EvidenceKind
+
+    out = []
+    for value in values:
+        kind, sep, path = value.partition("=")
+        if not sep or not path:
+            raise ValueError(f"--evidence takes KIND=PATH, got {value!r}")
+        if kind not in {k.value for k in EvidenceKind}:
+            raise ValueError(f"unknown evidence kind {kind!r}; one of {', '.join(k.value for k in EvidenceKind)}")
+        if not Path(path).is_file():
+            raise ValueError(f"evidence file not found: {path}")
+        out.append((kind, Path(path)))
+    return out
+
+
+def discover(settings, repo: Path, name: str, repo_url: str | None, evidence_files: list[tuple[str, Path]] = ()):
     """Run local discovery for project `name`; (the Discovered run, kept unchanged)."""
     from sqlalchemy import select
 
-    from orbis.platform import auth, discovery
+    from orbis.platform import auth, discovery, evidence
+    from orbis.platform.audit import user_actor
     from orbis.platform.db import make_engine, session_factory
     from orbis.platform.models import Project
     from orbis.platform.objectstore import object_store
@@ -79,7 +104,13 @@ def discover(settings, repo: Path, name: str, repo_url: str | None):
             elif repo_url and project.repo_url != repo_url:
                 project.repo_url = repo_url
             session.commit()
-            return discovery.discover_local(session, object_store(settings.object_store), project, repo, user=user,
+            store = object_store(settings.object_store)
+            for kind, path in evidence_files:
+                evidence.store_evidence(session, store, project, kind, path.name, path.read_bytes(),
+                                        actor=user_actor(user.id), created_by=user.id)
+                print(f"    evidence: {kind} {path.name}")
+            session.commit()
+            return discovery.discover_local(session, store, project, repo, user=user,
                                             repo_name=name, note=lambda message, **_: print(f"    {message}"))
     finally:
         engine.dispose()
@@ -91,6 +122,8 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--repo", type=Path, help="the repository's local checkout (default: the twin connector's root)")
     parser.add_argument("--name", help="the project's name (default: the repository's)")
     parser.add_argument("--port", type=int, default=DEFAULT_PORT, help=f"default {DEFAULT_PORT}")
+    parser.add_argument("--evidence", action="append", default=[], metavar="KIND=PATH",
+                        help="store a file as evidence before discovery (repeatable), e.g. otel_traces=traces.jsonl")
     args = parser.parse_args(argv)
     logging.basicConfig(level=logging.WARNING, format="%(levelname)s %(name)s: %(message)s")
 
@@ -110,6 +143,11 @@ def main(argv: list[str] | None = None) -> int:
               file=sys.stderr)
         return 2
     repo = repo.resolve()
+    try:
+        evidence_files = parse_evidence(args.evidence)
+    except ValueError as e:
+        print(f"orbis-serve: {e}", file=sys.stderr)
+        return 2
     repo_url = twin.get("repository_url")
     name = args.name or (repo_url or "").rstrip("/").rsplit("/", 1)[-1] or repo.name
     if not port_free(args.port):
@@ -125,7 +163,7 @@ def main(argv: list[str] | None = None) -> int:
     settings = dataclasses.replace(Settings.from_env(), auth="local", worker="thread", graph_dir=str(output),
                                    project=name)
     print(f"\n2/3  Finding frontier model API calls in {repo}")
-    run, kept = discover(settings, repo, name, repo_url)
+    run, kept = discover(settings, repo, name, repo_url, evidence_files)
     if kept:
         print(f"    unchanged since run {str(run.id)[:8]}: keeping it")
     elif run.status.value == "succeeded":

@@ -15,7 +15,13 @@ The run. The worker:
   4. runs orbis.detect over it
   5. records every finding as a Detection, and the full result as
      detections.json
-  6. removes the workspace
+  6. reads the runtime evidence the run pinned (OTel traces, service-graph
+     metrics, DNS and egress logs, Terraform plan/state JSON, service aliases,
+     a cost allocation: see orbis.platform.evidence), adds Terraform JSON
+     findings as Detections, and reconciles code with traffic into
+     runtime.json (orbis.runtime): in code but no traffic, traffic but no
+     code, and frontier-calling services the cost allocation misses
+  7. removes the workspace
 Nothing from the repository is executed.
 
 Review.
@@ -51,12 +57,15 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 from starlette.concurrency import run_in_threadpool
 
+from orbis import runtime
+from orbis.detect import tfjson
 from orbis.detect.eval import CorrectionCase
 from orbis.detect.files import RepoFiles
-from orbis.detect.model import Layer, Provider
+from orbis.detect.model import Finding, Layer, Provider
 from orbis.detect.scan import scan
 from orbis.detect.services import Services
-from orbis.platform import audit, stages
+from orbis.detect.usage import describe as describe_usage
+from orbis.platform import audit, evidence, stages
 from orbis.platform.db import make_engine, session_factory, utcnow
 from orbis.platform.github_app import (
     REPOSITORY,
@@ -69,6 +78,7 @@ from orbis.platform.models import (
     Detection,
     DetectionStatus,
     DetectorTestCase,
+    EvidenceKind,
     Project,
     RepoSource,
     SourceKind,
@@ -77,6 +87,7 @@ from orbis.platform.models import (
     User,
 )
 from orbis.platform.objectstore import ObjectStore, object_store, run_key
+from orbis.platform.provenance import Method, Tier, Value
 from orbis.platform.settings import Settings
 from orbis.platform.version import code_version
 from orbis.platform.workspace import (
@@ -94,6 +105,10 @@ from orbis.platform.workspace import (
 
 SNAPSHOT = "source.zip"
 DETECTIONS = "detections.json"
+RUNTIME = "runtime.json"
+# the evidence Discovered reads beside the code (orbis.runtime)
+RUNTIME_KINDS = (EvidenceKind.OTEL_TRACES, EvidenceKind.SERVICE_GRAPH, EvidenceKind.DNS_LOGS, EvidenceKind.EGRESS_LOGS,
+                 EvidenceKind.TERRAFORM_JSON, EvidenceKind.SERVICE_ALIASES, EvidenceKind.COST_ALLOCATION)
 
 _config: dict[str, Any] = {"github_app": None, "semgrep": "semgrep", "scan_dir": None, "allow_file_urls": False}
 
@@ -181,14 +196,15 @@ def source_json(source: RepoSource) -> dict[str, Any]:
 # --- the Discovered stage -----------------------------------------------------------
 
 @stages.preparer(Stage.DISCOVERED)
-def _prepare(session: Session, project: Project, commit_sha: str | None) -> tuple[str | None, list[str]]:
+def _prepare(session: Session, project: Project, commit_sha: str | None, params: dict) -> tuple[str | None, list[str]]:
     source = source_of(session, project.id)
     if source is None:
         raise stages.StageNotReady("Connect a GitHub repository or upload a zip before running Discovered")
+    pinned = evidence.pin(session, project.id, RUNTIME_KINDS)
     if source.kind is SourceKind.ZIP:
         if commit_sha:
             raise stages.StageNotReady("an uploaded zip has no commits; start Discovered without one")
-        return None, [f"upload:{source.upload_sha256}"]
+        return None, [f"upload:{source.upload_sha256}", *pinned]
     if commit_sha is None:
         try:
             token = _mint(session, project, source.github_installation_id, source.github_repository,
@@ -196,7 +212,7 @@ def _prepare(session: Session, project: Project, commit_sha: str | None) -> tupl
             commit_sha = _app().head_commit(token, source.github_repository, source.default_branch)
         except GitHubAppError as e:
             raise stages.StageNotReady(f"GitHub: {e}") from None
-    return commit_sha, []
+    return commit_sha, pinned
 
 
 @stages.executor(Stage.DISCOVERED)
@@ -224,13 +240,13 @@ def _discover(ctx: stages.StageContext) -> stages.StageResult:
                 raise SourceError("the upload changed after this run started")
             extract_zip(data, src)
             repo_name = project.name
-        artifacts = _scan_and_record(ctx.session, ctx.store, project, run, src, repo_name, ctx.job.event)
-    return stages.StageResult(artifacts=artifacts)
+        artifacts, headline = _scan_and_record(ctx.session, ctx.store, project, run, src, repo_name, ctx.job.event)
+    return stages.StageResult(artifacts=artifacts, headline=headline)
 
 
 def _scan_and_record(session: Session, store: ObjectStore, project: Project, run: StageRun, src: Path,
-                     repo_name: str, note: Callable[..., None]) -> list[str]:
-    """Snapshot `src`, scan it, and record what was found: the run's artifacts."""
+                     repo_name: str, note: Callable[..., None]) -> tuple[list[str], dict[str, Value]]:
+    """Snapshot `src`, scan it, read the run's runtime evidence, and record what was found: (artifacts, headline)."""
     archive, digest = snapshot(src)
     snapshot_key = run_key(project.id, run.id, SNAPSHOT)
     store.put(snapshot_key, archive)
@@ -240,15 +256,68 @@ def _scan_and_record(session: Session, store: ObjectStore, project: Project, run
     detections_key = run_key(project.id, run.id, DETECTIONS)
     store.put(detections_key, json.dumps(
         result.to_dict() | {"commit_sha": run.commit_sha, "snapshot_sha256": digest}, indent=2).encode())
-    for f in result.findings:
-        session.add(Detection(
+    files: dict[EvidenceKind, list[tuple[str, bytes]]] = {kind: [] for kind in RUNTIME_KINDS}
+    for row, data in evidence.pinned(session, store, run, RUNTIME_KINDS):  # one pass over the pinned files
+        files[row.kind].append((row.name, data))
+    terraform, unreadable = _terraform_evidence(files[EvidenceKind.TERRAFORM_JSON])
+    for problem in unreadable:
+        note(problem)
+    findings = list(result.findings) + terraform
+    rows = []
+    for f in findings:
+        rows.append(Detection(
             id=uuid.uuid4(), project_id=project.id, stage_run_id=run.id, layer=f.layer, file=f.file, line=f.line,
             provider=f.provider.value, model=f.model, service=f.service, evidence=list(f.evidence),
-            confidence=f.confidence, detector_version=result.ruleset_version, status=DetectionStatus.PROPOSED))
+            confidence=f.confidence, usage=[u.to_dict() for u in f.usage], detector_version=result.ruleset_version,
+            status=DetectionStatus.PROPOSED))
+    session.add_all(rows)
     frontier = sum(1 for f in result.findings if f.layer is Layer.CALL_SITE and f.frontier)
-    note(f"{len(result.findings)} findings, {frontier} frontier call sites, in {len(result.by_service())} services",
+    note(f"{len(findings)} findings, {frontier} frontier call sites, in {len(result.by_service())} services",
          ruleset=result.ruleset_version)
-    return [snapshot_key, detections_key]
+
+    code = [runtime.CodeFinding(str(d.id), d.layer.value, d.provider, d.model, d.service, d.file, d.line) for d in rows]
+    found = runtime.analyze(code, otel=files[EvidenceKind.OTEL_TRACES], service_graph=files[EvidenceKind.SERVICE_GRAPH],
+                            dns=files[EvidenceKind.DNS_LOGS], egress=files[EvidenceKind.EGRESS_LOGS],
+                            aliases=files[EvidenceKind.SERVICE_ALIASES],
+                            cost_allocation=files[EvidenceKind.COST_ALLOCATION])
+    found["notes"] = list(found.get("notes", [])) + unreadable
+    runtime_key = run_key(project.id, run.id, RUNTIME)
+    store.put(runtime_key, json.dumps(found, indent=2).encode())
+    summary = found["summary"]
+    if found["runtime_evidence"]:
+        note(f"runtime evidence: {summary['matched']} matched, {summary['traffic_no_code']} traffic without code, "
+             f"{summary['in_code_no_traffic']} in code without traffic")
+    return [snapshot_key, detections_key, runtime_key], _runtime_headline(summary)
+
+
+def _terraform_evidence(files: list[tuple[str, bytes]]) -> tuple[list[Finding], list[str]]:
+    """(config findings, what couldn't be read) from uploaded Terraform plan/state JSON (file: evidence/<name>). A
+    resource that deploys a workload belongs to that workload's service; account-level ones (an Azure OpenAI
+    account, an IAM grant) to "infrastructure", not to the repository's root service. A file that isn't readable
+    is reported and skipped, never fails the run: a bad upload mustn't block every later stage."""
+    out: list[Finding] = []
+    problems: list[str] = []
+    for name, data in files:
+        text = data.decode("utf-8", errors="replace")
+        try:
+            doc = json.loads(text)
+            out += tfjson.findings_from_document(doc, f"evidence/{name}", "infrastructure", text=text)[0]
+        except (ValueError, TypeError, AttributeError, KeyError) as e:
+            problems.append(f"the Terraform JSON evidence {name} couldn't be read, so it was skipped: {e}")
+    return out, problems
+
+
+def _runtime_headline(summary: dict[str, Any]) -> dict[str, Value]:
+    def count(amount: int) -> Value:
+        return Value(amount, "services", "orbis.runtime", utcnow(), Method.MEASURED, Tier.T1_PROFILED)
+
+    headline = {"frontier_services": count(summary["frontier_services"])}
+    if summary["runtime_evidence"]:
+        headline["traffic_without_code"] = count(summary["traffic_no_code"])
+        headline["in_code_without_traffic"] = count(summary["in_code_no_traffic"])
+    if summary["unallocated_frontier_services"] is not None:
+        headline["unallocated_frontier_services"] = count(summary["unallocated_frontier_services"])
+    return headline
 
 
 # --- local discovery (orbis-serve) ------------------------------------------------------
@@ -277,24 +346,26 @@ def discover_local(session: Session, store: ObjectStore, project: Project, root:
     root = Path(root).resolve()
     archive, digest = snapshot(root)
     snapshot_id, commit = f"local:{digest}", _git_head(root)
+    pinned = evidence.pin(session, project.id, RUNTIME_KINDS)
     current = stages.current_run(session, project.id, Stage.DISCOVERED)
     if current and snapshot_id in current.snapshot_ids and current.commit_sha == commit \
-            and current.code_version == code_version():
+            and current.code_version == code_version() \
+            and {s for s in current.snapshot_ids if s.startswith(evidence.PREFIX)} == set(pinned):
         return current, True
     leftover = stages.active_run(session, project.id, Stage.DISCOVERED)
     if leftover:  # an inline run whose server stopped mid-scan
         stages.fail_run(session, leftover, "interrupted: the server stopped before this discovery finished")
         session.commit()
-    run = stages.start_run(session, project, Stage.DISCOVERED, commit_sha=commit, snapshot_ids=[snapshot_id],
-                           created_by=user.id, inline=True)
+    run = stages.start_run(session, project, Stage.DISCOVERED, commit_sha=commit,
+                           snapshot_ids=[snapshot_id, *pinned], created_by=user.id, inline=True)
     stages.mark_running(run)
     session.commit()
     try:
         with workspace(_config["scan_dir"]) as scratch:
             src = scratch / "src"
             extract_zip(archive, src)
-            artifacts = _scan_and_record(session, store, project, run, src, repo_name, note)
-        stages.complete_run(session, run, artifacts=artifacts)
+            artifacts, headline = _scan_and_record(session, store, project, run, src, repo_name, note)
+        stages.complete_run(session, run, artifacts=artifacts, headline=headline)
     except Exception as e:  # noqa: BLE001 -- any failure is the run's outcome, reported on the phases page
         session.rollback()
         run = session.get(StageRun, run.id)
@@ -399,6 +470,7 @@ def add(session: Session, store: ObjectStore, project: Project, user: User, *, f
 def detection_json(d: Detection) -> dict[str, Any]:
     return {"id": str(d.id), "layer": d.layer.value, "file": d.file, "line": d.line, "provider": d.provider,
             "model": d.model, "service": d.service, "evidence": d.evidence, "confidence": d.confidence,
+            "usage": d.usage or [], "use": describe_usage(d.usage or []),
             "detector_version": d.detector_version, "status": d.status.value, "correction": d.correction,
             "effective": d.effective, "note": d.note, "stage_run_id": str(d.stage_run_id),
             "reviewed_at": d.reviewed_at.isoformat() if d.reviewed_at else None}

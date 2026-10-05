@@ -1,0 +1,59 @@
+{
+ "name": "buy_quotes",
+ "kind": "gpu_offers",
+ "retrieved_at": "2026-10-04T00:00:00+00:00",
+ "note": "Dated seed, UNVERIFIED: indicative purchase prices per GPU (system share included). No page was read for these; every buy figure is labeled quote-based and should be replaced by a real, dated quote.",
+ "sources": [],
+ "records": [
+  {
+   "provider": "quote",
+   "vendor_kind": "buy",
+   "acquisition": "buy",
+   "gpu": "H100-SXM-80GB",
+   "gpus_per_instance": 8,
+   "instance_type": "8-GPU HGX H100 server",
+   "capex_usd_per_gpu": 33000,
+   "notes": "unverified: an indicative market figure per GPU, server and networking share included; not a vendor quote. Replace with a dated quote from the customer's reseller before relying on a buy recommendation."
+  },
+  {
+   "provider": "quote",
+   "vendor_kind": "buy",
+   "acquisition": "buy",
+   "gpu": "H200-141GB",
+   "gpus_per_instance": 8,
+   "instance_type": "8-GPU HGX H200 server",
+   "capex_usd_per_gpu": 38000,
+   "notes": "unverified: an indicative market figure per GPU, server and networking share included; not a vendor quote. Replace with a dated quote from the customer's reseller before relying on a buy recommendation."
+  },
+  {
+   "provider": "quote",
+   "vendor_kind": "buy",
+   "acquisition": "buy",
+   "gpu": "B200-180GB",
+   "gpus_per_instance": 8,
+   "instance_type": "8-GPU HGX B200 server",
+   "capex_usd_per_gpu": 50000,
+   "notes": "unverified: an indicative market figure per GPU, server and networking share included; not a vendor quote. Replace with a dated quote from the customer's reseller before relying on a buy recommendation."
+  },
+  {
+   "provider": "quote",
+   "vendor_kind": "buy",
+   "acquisition": "buy",
+   "gpu": "MI300X-192GB",
+   "gpus_per_instance": 8,
+   "instance_type": "8-GPU MI300X platform server",
+   "capex_usd_per_gpu": 25000,
+   "notes": "unverified: an indicative market figure per GPU, server and networking share included; not a vendor quote. Replace with a dated quote from the customer's reseller before relying on a buy recommendation."
+  },
+  {
+   "provider": "quote",
+   "vendor_kind": "buy",
+   "acquisition": "buy",
+   "gpu": "L40S-48GB",
+   "gpus_per_instance": 8,
+   "instance_type": "8x L40S PCIe server",
+   "capex_usd_per_gpu": 12000,
+   "notes": "unverified: an indicative market figure per GPU, server and networking share included; not a vendor quote. Replace with a dated quote from the customer's reseller before relying on a buy recommendation."
+  }
+ ]
+}

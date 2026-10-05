@@ -1,0 +1,858 @@
+{
+ "benchmarks": {
+  "aider": {
+   "benchmark": "Aider Polyglot",
+   "label": "Code editing",
+   "source": "epoch",
+   "tag": "coding"
+  },
+  "aime": {
+   "benchmark": "OTIS Mock AIME 2024-25",
+   "label": "Math",
+   "source": "epoch",
+   "tag": "math"
+  },
+  "bfcl_irrelevance": {
+   "benchmark": "BFCL irrelevance detection",
+   "label": "Knows when not to call a tool",
+   "source": "bfcl",
+   "tag": "tool_use"
+  },
+  "bfcl_live": {
+   "benchmark": "BFCL live function calls",
+   "label": "Tool calling",
+   "source": "bfcl",
+   "tag": "tool_use"
+  },
+  "bfcl_multi_turn": {
+   "benchmark": "BFCL multi-turn",
+   "label": "Multi-turn agents",
+   "source": "bfcl",
+   "tag": "agents"
+  },
+  "eci": {
+   "benchmark": "Epoch Capabilities Index",
+   "label": "Overall capability",
+   "source": "epoch",
+   "tag": "overall"
+  },
+  "gpqa": {
+   "benchmark": "GPQA Diamond",
+   "label": "Reasoning",
+   "source": "epoch",
+   "tag": "reasoning"
+  },
+  "longctx": {
+   "benchmark": "Fiction.LiveBench (120k)",
+   "label": "Long documents",
+   "source": "epoch",
+   "tag": "long_context"
+  },
+  "simpleqa": {
+   "benchmark": "SimpleQA Verified",
+   "label": "Factual accuracy",
+   "source": "epoch",
+   "tag": "factuality"
+  },
+  "swe": {
+   "benchmark": "SWE-bench Verified",
+   "label": "Software tasks",
+   "source": "epoch",
+   "tag": "coding"
+  }
+ },
+ "note": "Dated reference: rebuild with `python -m orbis.catalog.benchmarks build` to refresh.",
+ "retrieved_at": "2026-10-05T17:56:50.298350+00:00",
+ "scores": {
+  "claude-haiku-4-5": {
+   "aime": {
+    "entry": "claude-haiku-4-5-20251001",
+    "link": "https://logs.epoch.ai/inspect-viewer/36231d6d/viewer.html?log_file=https%3A%2F%2Flogs.epoch.ai%2Finspect_ai_logs%2FWf2kwcXu8YXNgzDCxChtvj.eval",
+    "score": 35.833333333333336,
+    "stderr": 6.2386260142321825
+   },
+   "bfcl_irrelevance": {
+    "entry": "Claude-Haiku-4-5-20251001 (FC)",
+    "link": "https://gorilla.cs.berkeley.edu/leaderboard.html",
+    "score": 85.11,
+    "stderr": null
+   },
+   "bfcl_live": {
+    "entry": "Claude-Haiku-4-5-20251001 (FC)",
+    "link": "https://gorilla.cs.berkeley.edu/leaderboard.html",
+    "score": 78.68,
+    "stderr": null
+   },
+   "bfcl_multi_turn": {
+    "entry": "Claude-Haiku-4-5-20251001 (FC)",
+    "link": "https://gorilla.cs.berkeley.edu/leaderboard.html",
+    "score": 53.62,
+    "stderr": null
+   },
+   "eci": {
+    "entry": "Claude Haiku 4.5",
+    "high": 144.07,
+    "link": "https://epoch.ai/benchmarks",
+    "low": 139.4,
+    "score": 142.41
+   },
+   "gpqa": {
+    "entry": "claude-haiku-4-5-20251001",
+    "link": "https://logs.epoch.ai/inspect-viewer/36231d6d/viewer.html?log_file=https%3A%2F%2Flogs.epoch.ai%2Finspect_ai_logs%2FcgnopvpB6mzsfb9yGnYK2z.eval",
+    "score": 60.47979797979798,
+    "stderr": 2.815453502302083
+   },
+   "simpleqa": {
+    "entry": "claude-haiku-4-5-20251001",
+    "link": null,
+    "score": 13.200000000000001,
+    "stderr": 1.0709373963527966
+   }
+  },
+  "claude-opus-4-5": {
+   "aime": {
+    "entry": "claude-opus-4-5-20251101",
+    "link": "https://logs.epoch.ai/inspect-viewer/36231d6d/viewer.html?log_file=https%3A%2F%2Flogs.epoch.ai%2Finspect_ai_logs%2FnSb2focDRMyPJXErk3MV94.eval",
+    "score": 48.05555555555556,
+    "stderr": 6.405336755004034
+   },
+   "bfcl_irrelevance": {
+    "entry": "Claude-Opus-4-5-20251101 (FC)",
+    "link": "https://gorilla.cs.berkeley.edu/leaderboard.html",
+    "score": 84.72,
+    "stderr": null
+   },
+   "bfcl_live": {
+    "entry": "Claude-Opus-4-5-20251101 (FC)",
+    "link": "https://gorilla.cs.berkeley.edu/leaderboard.html",
+    "score": 79.79,
+    "stderr": null
+   },
+   "bfcl_multi_turn": {
+    "entry": "Claude-Opus-4-5-20251101 (FC)",
+    "link": "https://gorilla.cs.berkeley.edu/leaderboard.html",
+    "score": 68.38,
+    "stderr": null
+   },
+   "eci": {
+    "entry": "Claude Opus 4.5",
+    "high": 152.79,
+    "link": "https://epoch.ai/benchmarks",
+    "low": 148.04,
+    "score": 150.09
+   },
+   "gpqa": {
+    "entry": "claude-opus-4-5-20251101",
+    "link": "https://logs.epoch.ai/inspect-viewer/36231d6d/viewer.html?log_file=https%3A%2F%2Flogs.epoch.ai%2Finspect_ai_logs%2FmEkZaYpiurQ6TEMAALK3su.eval",
+    "score": 80.68181818181817,
+    "stderr": 2.390947965376675
+   },
+   "swe": {
+    "entry": "claude-opus-4-5-20251101",
+    "link": "https://logs.epoch.ai/inspect-viewer/36231d6d/viewer.html?log_file=https%3A%2F%2Flogs.epoch.ai%2Finspect_ai_logs%2FmKQKxkpGDrFHBPBYR3mBrB.eval",
+    "score": 76.65289256198346,
+    "stderr": 1.924895909142592
+   }
+  },
+  "claude-sonnet-4-5": {
+   "aime": {
+    "entry": "claude-sonnet-4-5-20250929",
+    "link": "https://logs.epoch.ai/inspect-viewer/36231d6d/viewer.html?log_file=https%3A%2F%2Flogs.epoch.ai%2Finspect_ai_logs%2FdEVgttSw8u6Tt2RsPWTc3C.eval",
+    "score": 35.55555555555556,
+    "stderr": 7.21639236343101
+   },
+   "bfcl_irrelevance": {
+    "entry": "Claude-Sonnet-4-5-20250929 (FC)",
+    "link": "https://gorilla.cs.berkeley.edu/leaderboard.html",
+    "score": 86.61,
+    "stderr": null
+   },
+   "bfcl_live": {
+    "entry": "Claude-Sonnet-4-5-20250929 (FC)",
+    "link": "https://gorilla.cs.berkeley.edu/leaderboard.html",
+    "score": 81.13,
+    "stderr": null
+   },
+   "bfcl_multi_turn": {
+    "entry": "Claude-Sonnet-4-5-20250929 (FC)",
+    "link": "https://gorilla.cs.berkeley.edu/leaderboard.html",
+    "score": 61.37,
+    "stderr": null
+   },
+   "eci": {
+    "entry": "Claude Sonnet 4.5",
+    "high": 148.32,
+    "link": "https://epoch.ai/benchmarks",
+    "low": 145.08,
+    "score": 146.84
+   },
+   "gpqa": {
+    "entry": "claude-sonnet-4-5-20250929",
+    "link": "https://logs.epoch.ai/inspect-viewer/36231d6d/viewer.html?log_file=https%3A%2F%2Flogs.epoch.ai%2Finspect_ai_logs%2FfsZmzw8jjyUgMQGwxodBwN.eval",
+    "score": 73.73737373737373,
+    "stderr": 3.1353050095330834
+   },
+   "simpleqa": {
+    "entry": "claude-sonnet-4-5-20250929",
+    "link": null,
+    "score": 23.7,
+    "stderr": 1.3454070462577934
+   },
+   "swe": {
+    "entry": "claude-sonnet-4-5-20250929",
+    "link": "https://logs.epoch.ai/inspect-viewer/36231d6d/viewer.html?log_file=https%3A%2F%2Flogs.epoch.ai%2Finspect_ai_logs%2FLti64yMEsBWSzgEMFCSVhp.eval",
+    "score": 71.28099173553719,
+    "stderr": 2.0587234937983245
+   }
+  },
+  "deepseek-r1": {
+   "aider": {
+    "entry": "DeepSeek-R1-0528",
+    "link": "https://aider.chat/docs/leaderboards/#polyglot-leaderboard",
+    "score": 71.4,
+    "stderr": null
+   },
+   "aime": {
+    "entry": "DeepSeek-R1-0528",
+    "link": "https://logs.epoch.ai/inspect-viewer/36231d6d/viewer.html?log_file=https%3A%2F%2Flogs.epoch.ai%2Finspect_ai_logs%2FbBV5wCrrZtihrgxEsg9jPD.eval",
+    "score": 66.38888888888889,
+    "stderr": 4.911177955575991
+   },
+   "eci": {
+    "entry": "DeepSeek-R1 (May 2025)",
+    "high": 142.77,
+    "link": "https://epoch.ai/benchmarks",
+    "low": 138.64,
+    "score": 141.29
+   },
+   "gpqa": {
+    "entry": "DeepSeek-R1-0528",
+    "link": "https://logs.epoch.ai/inspect-viewer/36231d6d/viewer.html?log_file=https%3A%2F%2Flogs.epoch.ai%2Finspect_ai_logs%2FLiRiryJsGb3h5UuxX8bmJv.eval",
+    "score": 76.32575757575758,
+    "stderr": 2.4023818843083005
+   }
+  },
+  "deepseek-v3": {
+   "aider": {
+    "entry": "DeepSeek-V3-0324",
+    "link": "https://aider.chat/docs/leaderboards/#polyglot-leaderboard",
+    "score": 55.1,
+    "stderr": null
+   },
+   "aime": {
+    "entry": "DeepSeek-V3-0324",
+    "link": "https://logs.epoch.ai/inspect-viewer/36231d6d/viewer.html?log_file=https%3A%2F%2Flogs.epoch.ai%2Finspect_ai_logs%2FVpsMexBEhXkPYJBe7v6Fk9.eval",
+    "score": 37.77777777777778,
+    "stderr": 6.237220380071937
+   },
+   "eci": {
+    "entry": "DeepSeek-V3 (Mar 2025)",
+    "high": 137.83,
+    "link": "https://epoch.ai/benchmarks",
+    "low": 132.14,
+    "score": 135.94
+   },
+   "gpqa": {
+    "entry": "DeepSeek-V3-0324",
+    "link": "https://logs.epoch.ai/inspect-viewer/36231d6d/viewer.html?log_file=https%3A%2F%2Flogs.epoch.ai%2Finspect_ai_logs%2FVjfLwKbT6kTprYsMGcz2YT.eval",
+    "score": 67.61363636363636,
+    "stderr": 2.6836302525030096
+   }
+  },
+  "deepseek-v3.2": {
+   "eci": {
+    "entry": "DeepSeek-V3.2",
+    "high": 147.44,
+    "link": "https://epoch.ai/benchmarks",
+    "low": 144.46,
+    "score": 146.27
+   }
+  },
+  "gemma-3-27b": {
+   "aider": {
+    "entry": "gemma-3-27b-it",
+    "link": "https://aider.chat/docs/leaderboards/#polyglot-leaderboard",
+    "score": 4.9,
+    "stderr": null
+   },
+   "aime": {
+    "entry": "gemma-3-27b-it",
+    "link": "https://logs.epoch.ai/inspect-viewer/36231d6d/viewer.html?log_file=https%3A%2F%2Flogs.epoch.ai%2Finspect_ai_logs%2FDhJ248BX3ZPBHXvkRG4Qsz.eval",
+    "score": 22.5,
+    "stderr": 5.279438866723883
+   },
+   "bfcl_irrelevance": {
+    "entry": "Gemma-3-27b-it (Prompt)",
+    "link": "https://gorilla.cs.berkeley.edu/leaderboard.html",
+    "score": 73.67,
+    "stderr": null
+   },
+   "bfcl_live": {
+    "entry": "Gemma-3-27b-it (Prompt)",
+    "link": "https://gorilla.cs.berkeley.edu/leaderboard.html",
+    "score": 74.54,
+    "stderr": null
+   },
+   "bfcl_multi_turn": {
+    "entry": "Gemma-3-27b-it (Prompt)",
+    "link": "https://gorilla.cs.berkeley.edu/leaderboard.html",
+    "score": 10.75,
+    "stderr": null
+   },
+   "eci": {
+    "entry": "Gemma 3 27B",
+    "high": 132.2,
+    "link": "https://epoch.ai/benchmarks",
+    "low": 124.28,
+    "score": 130.04
+   },
+   "gpqa": {
+    "entry": "gemma-3-27b-it",
+    "link": "https://logs.epoch.ai/inspect-viewer/36231d6d/viewer.html?log_file=https%3A%2F%2Flogs.epoch.ai%2Finspect_ai_logs%2FjdFH2zZdssYKDVJQPKXvNB.eval",
+    "score": 47.72727272727273,
+    "stderr": 2.698212089116894
+   }
+  },
+  "gemma-4-26b-a4b": {
+   "aime": {
+    "entry": "gemma-4-26b-a4b-it_minimal",
+    "link": "https://logs.epoch.ai/inspect-viewer/36231d6d/viewer.html?log_file=https%3A%2F%2Flogs.epoch.ai%2Finspect_ai_logs%2FmstwSH7noJfvhGcd6Lz5kd.eval",
+    "score": 82.22222222222221,
+    "stderr": 5.763774795025093
+   },
+   "eci": {
+    "entry": "Gemma 4 26B A4B",
+    "high": 143.42,
+    "link": "https://epoch.ai/benchmarks",
+    "low": 138.71,
+    "score": 141.85
+   },
+   "gpqa": {
+    "entry": "gemma-4-26b-a4b-it_minimal",
+    "link": "https://logs.epoch.ai/inspect-viewer/36231d6d/viewer.html?log_file=https%3A%2F%2Flogs.epoch.ai%2Finspect_ai_logs%2FUsx9KaiXvHZU4qrzgc4sLg.eval",
+    "score": 73.23232323232324,
+    "stderr": 3.1544498882702823
+   }
+  },
+  "gemma-4-31b": {
+   "aime": {
+    "entry": "gemma-4-31b-it_minimal",
+    "link": "https://logs.epoch.ai/inspect-viewer/36231d6d/viewer.html?log_file=https%3A%2F%2Flogs.epoch.ai%2Finspect_ai_logs%2FjFJucVunfLgoQqoFvPVQWP.eval",
+    "score": 73.33333333333333,
+    "stderr": 6.666666666666667
+   },
+   "eci": {
+    "entry": "Gemma 4 31B IT",
+    "high": 145.1,
+    "link": "https://epoch.ai/benchmarks",
+    "low": 140.25,
+    "score": 142.74
+   },
+   "gpqa": {
+    "entry": "gemma-4-31b-it_minimal",
+    "link": "https://logs.epoch.ai/inspect-viewer/36231d6d/viewer.html?log_file=https%3A%2F%2Flogs.epoch.ai%2Finspect_ai_logs%2FP5L8qbXo42vTvbU3UvTNjk.eval",
+    "score": 75.75757575757575,
+    "stderr": 3.053289223393202
+   },
+   "simpleqa": {
+    "entry": "gemma-4-31b-it",
+    "link": "https://logs.epoch.ai/inspect-viewer/36231d6d/viewer.html?log_file=https%3A%2F%2Flogs.epoch.ai%2Finspect_ai_logs%2FD5cbXacPnJ8akq2jAtifEQ.eval",
+    "score": 10.4,
+    "stderr": 0.9658016218524242
+   }
+  },
+  "gpt-4.1": {
+   "aider": {
+    "entry": "gpt-4.1-2025-04-14",
+    "link": "https://aider.chat/docs/leaderboards/#polyglot-leaderboard",
+    "score": 52.4,
+    "stderr": null
+   },
+   "aime": {
+    "entry": "gpt-4.1-2025-04-14",
+    "link": "https://logs.epoch.ai/inspect-viewer/36231d6d/viewer.html?log_file=https%3A%2F%2Flogs.epoch.ai%2Finspect_ai_logs%2FVAQtARXUPTpdxGKMekUSbX.eval",
+    "score": 38.333333333333336,
+    "stderr": 6.324056203789373
+   },
+   "bfcl_irrelevance": {
+    "entry": "GPT-4.1-2025-04-14 (FC)",
+    "link": "https://gorilla.cs.berkeley.edu/leaderboard.html",
+    "score": 86.52,
+    "stderr": null
+   },
+   "bfcl_live": {
+    "entry": "GPT-4.1-2025-04-14 (FC)",
+    "link": "https://gorilla.cs.berkeley.edu/leaderboard.html",
+    "score": 69.95,
+    "stderr": null
+   },
+   "bfcl_multi_turn": {
+    "entry": "GPT-4.1-2025-04-14 (FC)",
+    "link": "https://gorilla.cs.berkeley.edu/leaderboard.html",
+    "score": 38.88,
+    "stderr": null
+   },
+   "eci": {
+    "entry": "GPT-4.1",
+    "high": 138.61,
+    "link": "https://epoch.ai/benchmarks",
+    "low": 133.62,
+    "score": 136.78
+   },
+   "gpqa": {
+    "entry": "gpt-4.1-2025-04-14",
+    "link": "https://logs.epoch.ai/inspect-viewer/36231d6d/viewer.html?log_file=https%3A%2F%2Flogs.epoch.ai%2Finspect_ai_logs%2FGj8pd5gU9r4LqwDK8XZ4mL.eval",
+    "score": 66.91919191919192,
+    "stderr": 2.821440093855908
+   },
+   "longctx": {
+    "entry": "gpt-4.1-2025-04-14",
+    "link": "https://fiction.live/stories/Fiction-liveBench-Mar-14-2025/oQdzQvKHw8JyXbN87/home",
+    "score": 62.5,
+    "stderr": null
+   },
+   "simpleqa": {
+    "entry": "gpt-4.1-2025-04-14",
+    "link": "https://logs.epoch.ai/inspect-viewer/36231d6d/viewer.html?log_file=https%3A%2F%2Flogs.epoch.ai%2Finspect_ai_logs%2FavdYKfKUuY6EvfVdxftBE8.eval",
+    "score": 31.1,
+    "stderr": 1.4645596385722692
+   },
+   "swe": {
+    "entry": "gpt-4.1-2025-04-14",
+    "link": "https://logs.epoch.ai/inspect-viewer/36231d6d/viewer.html?log_file=https%3A%2F%2Flogs.epoch.ai%2Finspect_ai_logs%2FSheUt9cNpkSevy4r6Gsr3u.eval",
+    "score": 48.541666666666664,
+    "stderr": 2.2835863746433964
+   }
+  },
+  "gpt-4.1-mini": {
+   "aider": {
+    "entry": "gpt-4.1-mini-2025-04-14",
+    "link": "https://aider.chat/docs/leaderboards/#polyglot-leaderboard",
+    "score": 32.4,
+    "stderr": null
+   },
+   "aime": {
+    "entry": "gpt-4.1-mini-2025-04-14",
+    "link": "https://logs.epoch.ai/inspect-viewer/36231d6d/viewer.html?log_file=https%3A%2F%2Flogs.epoch.ai%2Finspect_ai_logs%2FcXbbdQDW2jeYassmRuZYpU.eval",
+    "score": 44.72222222222222,
+    "stderr": 6.148017573965347
+   },
+   "bfcl_irrelevance": {
+    "entry": "GPT-4.1-mini-2025-04-14 (FC)",
+    "link": "https://gorilla.cs.berkeley.edu/leaderboard.html",
+    "score": 81.69,
+    "stderr": null
+   },
+   "bfcl_live": {
+    "entry": "GPT-4.1-mini-2025-04-14 (FC)",
+    "link": "https://gorilla.cs.berkeley.edu/leaderboard.html",
+    "score": 68.84,
+    "stderr": null
+   },
+   "bfcl_multi_turn": {
+    "entry": "GPT-4.1-mini-2025-04-14 (FC)",
+    "link": "https://gorilla.cs.berkeley.edu/leaderboard.html",
+    "score": 34.13,
+    "stderr": null
+   },
+   "eci": {
+    "entry": "GPT-4.1 mini",
+    "high": 136.66,
+    "link": "https://epoch.ai/benchmarks",
+    "low": 131.28,
+    "score": 135.01
+   },
+   "gpqa": {
+    "entry": "gpt-4.1-mini-2025-04-14",
+    "link": "https://logs.epoch.ai/inspect-viewer/36231d6d/viewer.html?log_file=https%3A%2F%2Flogs.epoch.ai%2Finspect_ai_logs%2FdXHddeGRX7JRVa5UNfad5C.eval",
+    "score": 65.84595959595958,
+    "stderr": 2.7051500965295916
+   },
+   "longctx": {
+    "entry": "gpt-4.1-mini-2025-04-14",
+    "link": "https://fiction.live/stories/Fiction-liveBench-Mar-14-2025/oQdzQvKHw8JyXbN87/home",
+    "score": 46.9,
+    "stderr": null
+   },
+   "simpleqa": {
+    "entry": "gpt-4.1-mini-2025-04-14",
+    "link": "https://logs.epoch.ai/inspect-viewer/36231d6d/viewer.html?log_file=https%3A%2F%2Flogs.epoch.ai%2Finspect_ai_logs%2FgYV4CJTjSd7VonfzMmnwcw.eval",
+    "score": 12.7,
+    "stderr": 1.0534798620855645
+   }
+  },
+  "gpt-4.1-nano": {
+   "aider": {
+    "entry": "gpt-4.1-nano-2025-04-14",
+    "link": "https://aider.chat/docs/leaderboards/#polyglot-leaderboard",
+    "score": 8.9,
+    "stderr": null
+   },
+   "aime": {
+    "entry": "gpt-4.1-nano-2025-04-14",
+    "link": "https://logs.epoch.ai/inspect-viewer/36231d6d/viewer.html?log_file=https%3A%2F%2Flogs.epoch.ai%2Finspect_ai_logs%2F3qLHwibDhgtWEbKGwxUYVa.eval",
+    "score": 28.888888888888886,
+    "stderr": 5.970019560922745
+   },
+   "bfcl_irrelevance": {
+    "entry": "GPT-4.1-nano-2025-04-14 (FC)",
+    "link": "https://gorilla.cs.berkeley.edu/leaderboard.html",
+    "score": 66.0,
+    "stderr": null
+   },
+   "bfcl_live": {
+    "entry": "GPT-4.1-nano-2025-04-14 (FC)",
+    "link": "https://gorilla.cs.berkeley.edu/leaderboard.html",
+    "score": 60.77,
+    "stderr": null
+   },
+   "bfcl_multi_turn": {
+    "entry": "GPT-4.1-nano-2025-04-14 (FC)",
+    "link": "https://gorilla.cs.berkeley.edu/leaderboard.html",
+    "score": 23.62,
+    "stderr": null
+   },
+   "eci": {
+    "entry": "GPT-4.1 nano",
+    "high": 131.95,
+    "link": "https://epoch.ai/benchmarks",
+    "low": 123.19,
+    "score": 129.62
+   },
+   "gpqa": {
+    "entry": "gpt-4.1-nano-2025-04-14",
+    "link": "https://logs.epoch.ai/inspect-viewer/36231d6d/viewer.html?log_file=https%3A%2F%2Flogs.epoch.ai%2Finspect_ai_logs%2FazWfeFPP6zSocuQX3JYBU5.eval",
+    "score": 48.926767676767675,
+    "stderr": 2.484973495043537
+   },
+   "longctx": {
+    "entry": "gpt-4.1-nano-2025-04-14",
+    "link": "https://fiction.live/stories/Fiction-liveBench-Mar-14-2025/oQdzQvKHw8JyXbN87/home",
+    "score": 18.8,
+    "stderr": null
+   },
+   "simpleqa": {
+    "entry": "gpt-4.1-nano-2025-04-14",
+    "link": "https://logs.epoch.ai/inspect-viewer/36231d6d/viewer.html?log_file=https%3A%2F%2Flogs.epoch.ai%2Finspect_ai_logs%2FA4JEeJR5LQfLR3Hb8z7kL2.eval",
+    "score": 6.0,
+    "stderr": 0.7513751157474972
+   }
+  },
+  "gpt-4o": {
+   "aider": {
+    "entry": "gpt-4o-2024-08-06",
+    "link": "https://aider.chat/docs/leaderboards/#polyglot-leaderboard",
+    "score": 23.1,
+    "stderr": null
+   },
+   "aime": {
+    "entry": "gpt-4o-2024-08-06",
+    "link": "https://logs.epoch.ai/inspect-viewer/36231d6d/viewer.html?log_file=https%3A%2F%2Flogs.epoch.ai%2Finspect_ai_logs%2FmBUKqiVQsqXd3qmdtKP5UP.eval",
+    "score": 6.388888888888888,
+    "stderr": 2.5630380139261546
+   },
+   "eci": {
+    "entry": "GPT-4o (Aug 2024)",
+    "high": 130.7,
+    "link": "https://epoch.ai/benchmarks",
+    "low": 123.6,
+    "score": 128.76
+   },
+   "gpqa": {
+    "entry": "gpt-4o-2024-08-06",
+    "link": "https://logs.epoch.ai/inspect-viewer/36231d6d/viewer.html?log_file=https%3A%2F%2Flogs.epoch.ai%2Finspect_ai_logs%2FfairJpL9VekDBKxYHG9ZoG.eval",
+    "score": 49.21085858585859,
+    "stderr": 2.599927027727171
+   },
+   "simpleqa": {
+    "entry": "gpt-4o-2024-08-06",
+    "link": "https://logs.epoch.ai/inspect-viewer/36231d6d/viewer.html?log_file=https%3A%2F%2Flogs.epoch.ai%2Finspect_ai_logs%2FbDFqfWxMG7gLDq4Mz8PRTP.eval",
+    "score": 26.0,
+    "stderr": 1.387777332977422
+   }
+  },
+  "gpt-4o-mini": {
+   "aider": {
+    "entry": "gpt-4o-mini-2024-07-18",
+    "link": "https://aider.chat/docs/leaderboards/#polyglot-leaderboard",
+    "score": 3.6,
+    "stderr": null
+   },
+   "aime": {
+    "entry": "gpt-4o-mini-2024-07-18",
+    "link": "https://logs.epoch.ai/inspect-viewer/36231d6d/viewer.html?log_file=https%3A%2F%2Flogs.epoch.ai%2Finspect_ai_logs%2FMPJkYPEMsQrowqtecK3mmz.eval",
+    "score": 6.944444444444445,
+    "stderr": 2.73963714244758
+   },
+   "eci": {
+    "entry": "GPT-4o mini",
+    "high": 128.7,
+    "link": "https://epoch.ai/benchmarks",
+    "low": 119.1,
+    "score": 126.56
+   },
+   "gpqa": {
+    "entry": "gpt-4o-mini-2024-07-18",
+    "link": "https://logs.epoch.ai/inspect-viewer/36231d6d/viewer.html?log_file=https%3A%2F%2Flogs.epoch.ai%2Finspect_ai_logs%2FL9yfwZC3snsKZshBXTaXjc.eval",
+    "score": 37.7209595959596,
+    "stderr": 2.4068925424620136
+   },
+   "simpleqa": {
+    "entry": "gpt-4o-mini-2024-07-18",
+    "link": "https://logs.epoch.ai/inspect-viewer/36231d6d/viewer.html?log_file=https%3A%2F%2Flogs.epoch.ai%2Finspect_ai_logs%2FDLr586bZUHpghAf8m3GRSm.eval",
+    "score": 8.3,
+    "stderr": 0.8728527206074758
+   }
+  },
+  "gpt-oss-120b": {
+   "aider": {
+    "entry": "gpt-oss-120b_high",
+    "link": null,
+    "score": 41.8,
+    "stderr": null
+   },
+   "aime": {
+    "entry": "openai/gpt-oss-120b_high",
+    "link": "https://logs.epoch.ai/inspect-viewer/36231d6d/viewer.html?log_file=https%3A%2F%2Flogs.epoch.ai%2Finspect_ai_logs%2F3QjP5HPi8tKUzHtNJktfv4.eval",
+    "score": 88.88888888888889,
+    "stderr": 4.463343655613273
+   },
+   "eci": {
+    "entry": "gpt-oss-120b",
+    "high": 142.78,
+    "link": "https://epoch.ai/benchmarks",
+    "low": 135.23,
+    "score": 139.93
+   },
+   "gpqa": {
+    "entry": "openai/gpt-oss-120b_high",
+    "link": "https://logs.epoch.ai/inspect-viewer/36231d6d/viewer.html?log_file=https%3A%2F%2Flogs.epoch.ai%2Finspect_ai_logs%2FLC5Rhog6wt2PT84CtJ483h.eval",
+    "score": 75.75757575757575,
+    "stderr": 2.7437163443883765
+   }
+  },
+  "gpt-oss-20b": {
+   "aime": {
+    "entry": "gpt-oss-20b_medium",
+    "link": "https://logs.epoch.ai/inspect-viewer/36231d6d/viewer.html?log_file=https%3A%2F%2Flogs.epoch.ai%2Finspect_ai_logs%2FDB8ja6pEZWGocQbdciyisL.eval",
+    "score": 65.27777777777779,
+    "stderr": 5.93111883162336
+   },
+   "eci": {
+    "entry": "gpt-oss-20b",
+    "high": 139.61,
+    "link": "https://epoch.ai/benchmarks",
+    "low": 132.91,
+    "score": 137.82
+   },
+   "gpqa": {
+    "entry": "gpt-oss-20b_medium",
+    "link": "https://logs.epoch.ai/inspect-viewer/36231d6d/viewer.html?log_file=https%3A%2F%2Flogs.epoch.ai%2Finspect_ai_logs%2FGEwyLqZT93Hp55fdtHrJhm.eval",
+    "score": 60.79545454545454,
+    "stderr": 2.4864059770258007
+   }
+  },
+  "kimi-k2": {
+   "aider": {
+    "entry": "moonshotai/kimi-k2-0905",
+    "link": null,
+    "score": 59.1,
+    "stderr": null
+   },
+   "longctx": {
+    "entry": "fireworks/Kimi-K2-Instruct-0905",
+    "link": "https://fiction.live/stories/Fiction-liveBench-Mar-14-2025/oQdzQvKHw8JyXbN87/home",
+    "score": 40.6,
+    "stderr": null
+   }
+  },
+  "llama-3.1-405b": {
+   "aime": {
+    "entry": "Llama-3.1-405B-Instruct",
+    "link": "https://logs.epoch.ai/inspect-viewer/36231d6d/viewer.html?log_file=https%3A%2F%2Flogs.epoch.ai%2Finspect_ai_logs%2F2fQJP3brRApfBdQq7Zy3bm.eval",
+    "score": 9.722222222222223,
+    "stderr": 3.218644609162339
+   },
+   "gpqa": {
+    "entry": "Llama-3.1-405B-Instruct",
+    "link": "https://logs.epoch.ai/inspect-viewer/36231d6d/viewer.html?log_file=https%3A%2F%2Flogs.epoch.ai%2Finspect_ai_logs%2FS5QYXSvQBRSbUbXSnAGbMm.eval",
+    "score": 50.91540404040404,
+    "stderr": 2.586199270277065
+   }
+  },
+  "llama-3.1-8b": {
+   "aime": {
+    "entry": "Llama-3.1-8B-Instruct",
+    "link": "https://logs.epoch.ai/inspect-viewer/36231d6d/viewer.html?log_file=https%3A%2F%2Flogs.epoch.ai%2Finspect_ai_logs%2F6YAzFq89fwWiJ3uJdptCMr.eval",
+    "score": 1.6666666666666667,
+    "stderr": 0.9401267913629434
+   },
+   "bfcl_irrelevance": {
+    "entry": "Llama-3.1-8B-Instruct (Prompt)",
+    "link": "https://gorilla.cs.berkeley.edu/leaderboard.html",
+    "score": 42.7,
+    "stderr": null
+   },
+   "bfcl_live": {
+    "entry": "Llama-3.1-8B-Instruct (Prompt)",
+    "link": "https://gorilla.cs.berkeley.edu/leaderboard.html",
+    "score": 70.76,
+    "stderr": null
+   },
+   "bfcl_multi_turn": {
+    "entry": "Llama-3.1-8B-Instruct (Prompt)",
+    "link": "https://gorilla.cs.berkeley.edu/leaderboard.html",
+    "score": 11.12,
+    "stderr": null
+   },
+   "gpqa": {
+    "entry": "Llama-3.1-8B-Instruct",
+    "link": "https://logs.epoch.ai/inspect-viewer/36231d6d/viewer.html?log_file=https%3A%2F%2Flogs.epoch.ai%2Finspect_ai_logs%2FfxwRTtt8bLV4DNutwtMEox.eval",
+    "score": 26.957070707070706,
+    "stderr": 1.8583813167150034
+   }
+  },
+  "llama-3.3-70b": {
+   "aime": {
+    "entry": "Llama-3.3-70B-Instruct",
+    "link": "https://logs.epoch.ai/inspect-viewer/36231d6d/viewer.html?log_file=https%3A%2F%2Flogs.epoch.ai%2Finspect_ai_logs%2FZjsXQpZ7SsejXDo52aetZZ.eval",
+    "score": 5.138888888888888,
+    "stderr": 2.3611111111111107
+   },
+   "bfcl_irrelevance": {
+    "entry": "Llama-3.3-70B-Instruct (FC)",
+    "link": "https://gorilla.cs.berkeley.edu/leaderboard.html",
+    "score": 53.53,
+    "stderr": null
+   },
+   "bfcl_live": {
+    "entry": "Llama-3.3-70B-Instruct (FC)",
+    "link": "https://gorilla.cs.berkeley.edu/leaderboard.html",
+    "score": 76.61,
+    "stderr": null
+   },
+   "bfcl_multi_turn": {
+    "entry": "Llama-3.3-70B-Instruct (FC)",
+    "link": "https://gorilla.cs.berkeley.edu/leaderboard.html",
+    "score": 21.5,
+    "stderr": null
+   },
+   "eci": {
+    "entry": "Llama 3.3 70B",
+    "high": 129.67,
+    "link": "https://epoch.ai/benchmarks",
+    "low": 121.79,
+    "score": 127.33
+   },
+   "gpqa": {
+    "entry": "Llama-3.3-70B-Instruct",
+    "link": "https://logs.epoch.ai/inspect-viewer/36231d6d/viewer.html?log_file=https%3A%2F%2Flogs.epoch.ai%2Finspect_ai_logs%2FTxXS78Wg2pSCDbpmeJuzQn.eval",
+    "score": 47.44318181818182,
+    "stderr": 2.8523027562061025
+   }
+  },
+  "mistral-medium-3.5": {
+   "eci": {
+    "entry": "Mistral Medium 3.5",
+    "high": 143.2,
+    "link": "https://epoch.ai/benchmarks",
+    "low": 138.56,
+    "score": 141.35
+   }
+  },
+  "qwen3-235b-a22b": {
+   "aider": {
+    "entry": "Qwen3-235B-A22B",
+    "link": "https://aider.chat/docs/leaderboards/",
+    "score": 59.6,
+    "stderr": null
+   },
+   "eci": {
+    "entry": "Qwen3-235B-A22B",
+    "high": 140.84,
+    "link": "https://epoch.ai/benchmarks",
+    "low": 135.49,
+    "score": 139.35
+   }
+  },
+  "qwen3-235b-a22b-2507": {
+   "aider": {
+    "entry": "Qwen3-235B-A22B-Instruct-2507",
+    "link": null,
+    "score": 59.6,
+    "stderr": null
+   },
+   "bfcl_irrelevance": {
+    "entry": "Qwen3-235B-A22B-Instruct-2507 (FC)",
+    "link": "https://gorilla.cs.berkeley.edu/leaderboard.html",
+    "score": 81.73,
+    "stderr": null
+   },
+   "bfcl_live": {
+    "entry": "Qwen3-235B-A22B-Instruct-2507 (FC)",
+    "link": "https://gorilla.cs.berkeley.edu/leaderboard.html",
+    "score": 68.91,
+    "stderr": null
+   },
+   "bfcl_multi_turn": {
+    "entry": "Qwen3-235B-A22B-Instruct-2507 (FC)",
+    "link": "https://gorilla.cs.berkeley.edu/leaderboard.html",
+    "score": 45.38,
+    "stderr": null
+   },
+   "eci": {
+    "entry": "Qwen3-235B-A22B-Instruct (Jul 2025)",
+    "high": 140.78,
+    "link": "https://epoch.ai/benchmarks",
+    "low": 135.74,
+    "score": 138.92
+   },
+   "longctx": {
+    "entry": "parasail-qwen3-235b-a22b-instruct-2507",
+    "link": "https://fiction.live/stories/Fiction-liveBench-Mar-14-2025/oQdzQvKHw8JyXbN87/home",
+    "score": 44.4,
+    "stderr": null
+   }
+  },
+  "qwen3-32b": {
+   "aider": {
+    "entry": "Qwen3-32B",
+    "link": "https://aider.chat/docs/leaderboards/#polyglot-leaderboard",
+    "score": 40.0,
+    "stderr": null
+   },
+   "aime": {
+    "entry": "Qwen3-32B",
+    "link": "https://logs.epoch.ai/inspect-viewer/36231d6d/viewer.html?log_file=https%3A%2F%2Flogs.epoch.ai%2Finspect_ai_logs%2FBAi4jidcT3F6reBkSXDJKv.eval",
+    "score": 66.94444444444444,
+    "stderr": 6.0401063235303285
+   },
+   "eci": {
+    "entry": "Qwen3-32B",
+    "high": 140.28,
+    "link": "https://epoch.ai/benchmarks",
+    "low": 135.14,
+    "score": 138.51
+   },
+   "gpqa": {
+    "entry": "Qwen3-32B",
+    "link": "https://logs.epoch.ai/inspect-viewer/36231d6d/viewer.html?log_file=https%3A%2F%2Flogs.epoch.ai%2Finspect_ai_logs%2FFfoxqm7YsZr3FimCGsGAJv.eval",
+    "score": 65.71969696969697,
+    "stderr": 2.7890331058144286
+   }
+  }
+ },
+ "sources": {
+  "bfcl": {
+   "license": "Apache-2.0",
+   "name": "Berkeley Function Calling Leaderboard (BFCL)",
+   "url": "https://gorilla.cs.berkeley.edu/leaderboard.html"
+  },
+  "epoch": {
+   "license": "CC-BY-4.0",
+   "name": "Epoch AI, Capabilities & benchmarking",
+   "url": "https://epoch.ai/benchmarks"
+  }
+ },
+ "tolerance_points": 2.0
+}

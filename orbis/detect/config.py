@@ -52,7 +52,7 @@ PROVIDER_HOSTS = [
     (re.compile(r"(^|\.)api\.openai\.com$"), P.OPENAI),
     (re.compile(r"\.openai\.azure\.com$|\.cognitiveservices\.azure\.com$"), P.AZURE_OPENAI),
     (re.compile(r"(^|\.)api\.anthropic\.com$"), P.ANTHROPIC),
-    (re.compile(r"(^|\.)generativelanguage\.googleapis\.com$|(^|\.)aiplatform\.googleapis\.com$"), P.GOOGLE),
+    (re.compile(r"(^|\.)generativelanguage\.googleapis\.com$|(^|[.-])aiplatform\.googleapis\.com$"), P.GOOGLE),  # {region}-aiplatform: regional Vertex
     (re.compile(r"^bedrock-runtime(-fips)?\.[a-z0-9-]+\.amazonaws\.com(\.cn)?$"), P.BEDROCK),
 ]
 ENGINE_WORDS = [("vllm", P.VLLM), ("sglang", P.SGLANG), ("text-generation", P.TGI), ("tgi", P.TGI),

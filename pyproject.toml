@@ -42,12 +42,13 @@ include = ["orbis*"]
 "orbis.connect" = ["ui/*.html", "ui/*.css", "ui/*.js", "ui/fonts/*"]
 "orbis.platform" = ["migrations/*.py", "migrations/*.mako", "migrations/versions/*.py"]
 "orbis.detect" = ["rules/*.yaml", "rules/VERSION"]
+"orbis.catalog" = ["seed/*.json", "reference/*.json"]
 
 [tool.ruff]
 # Lint with ruff's defaults. demo/sample_repo is input data the twin parses
 # (a stand-in customer app), and tests/fixtures/detect holds the detectors'
 # labeled repos: neither is project code.
-extend-exclude = ["demo/sample_repo", "tests/fixtures/detect"]
+extend-exclude = ["demo/sample_repo", "demo/platform/agent/repo", "tests/fixtures/detect", "tests/fixtures/usage"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

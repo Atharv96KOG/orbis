@@ -1,0 +1,33 @@
+{
+  "format_version": "1.2",
+  "terraform_version": "1.9.5",
+  "planned_values": {
+    "root_module": {
+      "resources": [
+        {"address": "azurerm_cognitive_account.oai", "mode": "managed", "type": "azurerm_cognitive_account",
+         "name": "oai", "values": {"name": "acme-oai", "kind": "OpenAI", "sku_name": "S0"}},
+        {"address": "azurerm_cognitive_deployment.chat", "mode": "managed", "type": "azurerm_cognitive_deployment",
+         "name": "chat", "values": {"name": "chat-prod", "model": [{"format": "OpenAI", "name": "gpt-4o", "version": "2024-08-06"}]}},
+        {"address": "aws_lambda_function.summarizer", "mode": "managed", "type": "aws_lambda_function",
+         "name": "summarizer", "values": {"function_name": "summarizer",
+           "environment": [{"variables": {"ANTHROPIC_API_KEY": "sk-ant-live-should-never-be-read", "SUMMARY_MODEL": "claude-sonnet-4-5", "LOG_LEVEL": "info"}}]}}
+      ],
+      "child_modules": [
+        {"address": "module.ml", "resources": [
+          {"address": "module.ml.aws_iam_role_policy.invoke", "mode": "managed", "type": "aws_iam_role_policy",
+           "name": "invoke", "values": {"name": "invoke-bedrock",
+             "policy": "{\"Version\":\"2012-10-17\",\"Statement\":[{\"Effect\":\"Allow\",\"Action\":[\"bedrock:InvokeModel\"],\"Resource\":\"arn:aws:bedrock:us-east-1::foundation-model/anthropic.claude-3-5-sonnet-20240620-v1:0\"}]}"}},
+          {"address": "module.ml.aws_ecs_task_definition.ranker", "mode": "managed", "type": "aws_ecs_task_definition",
+           "name": "ranker", "values": {"family": "ranker",
+             "container_definitions": "[{\"name\":\"ranker\",\"image\":\"ranker:2\",\"environment\":[{\"name\":\"OPENAI_BASE_URL\",\"value\":\"https://api.openai.com/v1\"}],\"secrets\":[{\"name\":\"OPENAI_API_KEY\",\"valueFrom\":\"arn:aws:secretsmanager:us-east-1:1:secret:oai\"}]}]"}},
+          {"address": "module.ml.google_vertex_ai_endpoint.custom", "mode": "managed", "type": "google_vertex_ai_endpoint",
+           "name": "custom", "values": {"display_name": "custom"}}
+        ]}
+      ]
+    }
+  },
+  "resource_changes": [
+    {"address": "aws_bedrockagent_agent.helper", "type": "aws_bedrockagent_agent", "name": "helper",
+     "change": {"actions": ["create"], "after": {"agent_name": "helper", "foundation_model": "anthropic.claude-3-haiku-20240307-v1:0"}}}
+  ]
+}

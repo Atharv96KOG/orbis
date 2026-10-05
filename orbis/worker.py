@@ -45,6 +45,7 @@ def main(argv: list[str] | None = None) -> int:
 
     import orbis.platform.stages  # noqa: F401 -- registers the stage_run job handler
     from orbis.platform import discovery  # registers the Discovered stage
+    from orbis.platform.app import PHASE_MODULES  # registers the stages after it
     from orbis.platform.db import make_engine, session_factory
     from orbis.platform.jobs import Worker
     from orbis.platform.objectstore import object_store
@@ -52,6 +53,8 @@ def main(argv: list[str] | None = None) -> int:
 
     settings = Settings.from_env()
     discovery.configure(settings)
+    for phase in PHASE_MODULES:
+        phase.configure(settings)
     engine = make_engine(settings.database_url)
     worker = Worker(session_factory(engine), store=object_store(settings.object_store),
                     poll_interval=args.poll_interval)

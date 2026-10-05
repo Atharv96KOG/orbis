@@ -1,0 +1,244 @@
+"""Stages 3 and 4 end to end through the platform: ROI-assessed (the breakeven gate), Shortlisted (gated on its
+verdict, overridable with a reason) and Locked (a signed decision record that stops verifying once edited)."""
+import csv
+import io
+import uuid
+from datetime import date, timedelta
+
+import pytest
+from fastapi.testclient import TestClient
+from platform_fixtures import KEY
+from sqlalchemy import select
+from test_platform_pricing import CONFIG, fake_fetch
+
+from orbis.detect.model import Layer
+from orbis.platform import jobs, pricing, stages
+from orbis.platform.app import create_app
+from orbis.platform.db import Base, make_engine
+from orbis.platform.models import (
+    DecisionLock,
+    Detection,
+    DetectionStatus,
+    Project,
+    Stage,
+)
+from orbis.platform.settings import Settings
+
+
+@pytest.fixture
+def platform(tmp_path):
+    url = f"sqlite:///{tmp_path / 'orbis.db'}"
+    engine = make_engine(url)
+    Base.metadata.create_all(engine)
+    engine.dispose()
+    settings = Settings(database_url=url, object_store=str(tmp_path / "objects"), credential_keys=(KEY,),
+                        session_secret="s", worker="off")
+    app = create_app(settings)
+    with TestClient(app) as client:
+        client.get("/auth/login/github")
+        client.app_state = app.state
+        with app.state.sessions() as s:  # the price catalogs, from recorded responses (no network)
+            pricing.refresh(s, app.state.store, fetch=fake_fetch(), config=CONFIG)
+            s.commit()
+        yield client
+
+
+def run_jobs(client) -> None:
+    worker = jobs.Worker(client.app_state.sessions, store=client.app_state.store, worker_id="test")
+    while worker.run_one():
+        pass
+
+
+def usage_csv(model: str, requests_per_day: int, days: int = 30, inp: int = 1500, out: int = 300) -> bytes:
+    """A dashboard-style daily usage export."""
+    buf = io.StringIO()
+    w = csv.writer(buf)
+    w.writerow(["date", "model", "requests", "input_tokens", "output_tokens"])
+    start = date(2026, 9, 1)
+    for i in range(days):
+        w.writerow([(start + timedelta(days=i)).isoformat(), model, requests_per_day, requests_per_day * inp,
+                    requests_per_day * out])
+    return buf.getvalue().encode()
+
+
+def project_with_traffic(client, model: str, requests_per_day: int) -> str:
+    project_id = client.post("/api/projects", json={"name": f"p-{uuid.uuid4().hex[:6]}"}).json()["id"]
+    with client.app_state.sessions() as s:
+        project = s.get(Project, uuid.UUID(project_id))
+        run = stages.start_run(s, project, Stage.DISCOVERED, inline=True)
+        stages.mark_running(run)
+        s.add(Detection(id=uuid.uuid4(), project_id=project.id, stage_run_id=run.id, layer=Layer.CALL_SITE,
+                        file="services/support/llm.py", line=12, provider="openai", model=model,
+                        service="services/support", evidence=["test"], confidence=0.9, detector_version="1.0.0",
+                        status=DetectionStatus.PROPOSED))
+        stages.complete_run(s, run)
+        s.commit()
+    r = client.put(f"/api/projects/{project_id}/evidence/usage_export", params={"name": "usage.csv"},
+                   content=usage_csv(model, requests_per_day))
+    assert r.status_code == 201, r.text
+    assert run_stage(client, project_id, "profiled")["status"] == "succeeded"
+    return project_id
+
+
+def run_stage(client, project_id, stage, params=None, expect=202):
+    r = client.post(f"/api/projects/{project_id}/stages/{stage}/runs", json={"params": params or {}})
+    assert r.status_code == expect, r.text
+    if expect != 202:
+        return r.json()
+    run_jobs(client)
+    return client.get(f"/api/projects/{project_id}/runs", params={"stage": stage}).json()["runs"][0]
+
+
+def test_a_large_workload_opens_the_gate_and_a_candidate_is_locked_and_signed(platform):
+    project_id = project_with_traffic(platform, "gpt-4o", requests_per_day=400_000)
+    run = run_stage(platform, project_id, "roi_assessed")
+    assert run["status"] == "succeeded", run["error"]
+    assert any(s.startswith("price:") for s in run["inputs"]["snapshot_ids"])
+    roi = platform.get(f"/api/projects/{project_id}/roi").json()["roi"]
+    assert roi["pre_registration"] is True and roi["gate"]["open"]
+    assert roi["verdict"] == "evaluate_alternatives", roi["reason"]
+    (route,) = roi["routes"]
+    assert route["savings_usd_per_month"]["p10"] > 0
+    assert route["breakeven_tokens_per_day"]["p50"] and route["calculator_spread"]
+    assert any("quality floor" in c for c in route["caveats"])
+    assert run["headline"]["saving_usd_per_month_p50"]["confidence_tier"] == "T0_prior"
+    assert run["headline"]["api_spend_usd_per_month"]["unit"] == "USD/month"
+
+    rail = {s["stage"]: s for s in platform.get(f"/api/projects/{project_id}").json()["rail"]}
+    assert rail["shortlisted"]["status"] == "ready" and rail["shortlisted"]["available"]
+    shortlist_run = run_stage(platform, project_id, "shortlisted")
+    assert shortlist_run["status"] == "succeeded", shortlist_run["error"]
+    doc = platform.get(f"/api/projects/{project_id}/shortlist").json()["shortlist"]
+    (group,) = doc["groups"]
+    kinds = [c["kind"] for c in group["candidates"]]
+    assert kinds[0] == "frontier_api" and "self_host" in kinds and 3 <= len(kinds) <= 12
+    for c in group["candidates"]:
+        for price in c["prices"]:
+            assert price["source"] and price["snapshot_id"] and "stale" in price
+
+    # Locking needs a candidate on the current shortlist
+    refused = run_stage(platform, project_id, "locked", {"candidate_id": "nope"}, expect=409)
+    assert "isn't a candidate" in refused["detail"]
+    pick = next(c for c in group["candidates"] if c["kind"] == "self_host")
+    locked = run_stage(platform, project_id, "locked", {"candidate_id": pick["id"], "note": "go"})
+    assert locked["status"] == "succeeded", locked["error"]
+    view = platform.get(f"/api/projects/{project_id}/lock").json()["lock"]
+    assert view["verified"] is True and view["candidate_id"] == pick["id"]
+    assert view["record"]["decision"]["id"] == pick["id"]
+    assert view["record"]["shortlist_run_id"] == shortlist_run["id"]
+    assert view["record"]["price_snapshot_ids"] == sorted(shortlist_run["inputs"]["snapshot_ids"])
+
+    with platform.app_state.sessions() as s:  # an edited record no longer verifies
+        lock = s.scalars(select(DecisionLock)).one()
+        lock.record = lock.record | {"note": "edited"}
+        s.commit()
+    assert platform.get(f"/api/projects/{project_id}/lock").json()["lock"]["verified"] is False
+
+
+def test_a_small_workload_is_told_to_stay_and_the_gate_holds_unless_overridden(platform):
+    project_id = project_with_traffic(platform, "gpt-4o-mini", requests_per_day=200)
+    run = run_stage(platform, project_id, "roi_assessed")
+    assert run["status"] == "succeeded", run["error"]
+    roi = platform.get(f"/api/projects/{project_id}/roi").json()["roi"]
+    assert roi["verdict"] == "stay_on_api", roi["reason"]
+    assert not roi["gate"]["open"]
+
+    rail = {s["stage"]: s for s in platform.get(f"/api/projects/{project_id}").json()["rail"]}
+    assert rail["shortlisted"]["status"] == "gated" and rail["shortlisted"]["override"] == "override_reason"
+    refused = run_stage(platform, project_id, "shortlisted", expect=409)
+    assert "stay on the API" in refused["detail"] and "override_reason" in refused["detail"]
+    overridden = run_stage(platform, project_id, "shortlisted", {"override_reason": "board asked for options"})
+    assert overridden["status"] == "succeeded", overridden["error"]
+    assert overridden["inputs"]["params"]["override_reason"] == "board asked for options"
+    doc = platform.get(f"/api/projects/{project_id}/shortlist").json()["shortlist"]
+    assert doc["gate"] == {"roi_verdict": "stay_on_api", "roi_run_id": run["id"],
+                           "override_reason": "board asked for options"}
+
+
+def test_no_traffic_means_insufficient_evidence(platform):
+    project_id = platform.post("/api/projects", json={"name": "quiet"}).json()["id"]
+    with platform.app_state.sessions() as s:
+        project = s.get(Project, uuid.UUID(project_id))
+        run = stages.start_run(s, project, Stage.DISCOVERED, inline=True)
+        stages.mark_running(run)
+        s.add(Detection(id=uuid.uuid4(), project_id=project.id, stage_run_id=run.id, layer=Layer.CALL_SITE,
+                        file="app.py", line=3, provider="openai", model="gpt-4o", service="app", evidence=["t"],
+                        confidence=0.9, detector_version="1.0.0", status=DetectionStatus.PROPOSED))
+        stages.complete_run(s, run)
+        s.commit()
+    assert run_stage(platform, project_id, "profiled")["status"] == "succeeded"
+    run_stage(platform, project_id, "roi_assessed")
+    roi = platform.get(f"/api/projects/{project_id}/roi").json()["roi"]
+    assert roi["verdict"] == "insufficient_evidence"
+    assert roi["routes"][0]["cheapest_experiment"]
+
+
+def test_assumptions_round_trip_and_drive_the_assessment(platform):
+    project_id = project_with_traffic(platform, "gpt-4o", requests_per_day=400_000)
+    bad = platform.put(f"/api/projects/{project_id}/assumptions", json={"opsfte": 1})
+    assert bad.status_code == 422 and "unknown assumptions" in bad.text
+    ok = platform.put(f"/api/projects/{project_id}/assumptions",
+                      json={"ops_fte": 2.0, "allowed_providers": ["aws", "azure"]})
+    assert ok.status_code == 200, ok.text
+    got = platform.get(f"/api/projects/{project_id}/assumptions").json()["assumptions"]
+    assert got["ops_fte"]["mode"] == 2.0 and got["allowed_providers"] == ["aws", "azure"]
+    run_stage(platform, project_id, "roi_assessed")
+    roi = platform.get(f"/api/projects/{project_id}/roi").json()["roi"]
+    assert roi["assumptions"]["ops_fte"]["mode"] == 2.0
+    for alt in roi["routes"][0]["alternatives"]:
+        for pool in alt.get("pools", []):
+            assert pool["provider"] in ("aws", "azure")
+
+
+def test_saving_an_earlier_set_of_assumptions_again_takes_effect(platform):
+    project_id = platform.post("/api/projects", json={"name": "aba"}).json()["id"]
+    for value in (0.4, 0.9, 0.4):
+        assert platform.put(f"/api/projects/{project_id}/assumptions", json={"ops_fte": value}).status_code == 200
+        got = platform.get(f"/api/projects/{project_id}/assumptions").json()["assumptions"]
+        assert got["ops_fte"]["mode"] == value
+
+
+def test_a_lock_still_verifies_after_the_credential_keys_rotate(platform, monkeypatch):
+    from platform_fixtures import OTHER_KEY
+
+    from orbis.platform import shortlist as stage4
+    project_id = project_with_traffic(platform, "gpt-4o", requests_per_day=400_000)
+    run_stage(platform, project_id, "roi_assessed")
+    run_stage(platform, project_id, "shortlisted")
+    group = platform.get(f"/api/projects/{project_id}/shortlist").json()["shortlist"]["groups"][0]
+    pick = next(c for c in group["candidates"] if c["kind"] != "frontier_api")
+    assert run_stage(platform, project_id, "locked", {"candidate_id": pick["id"]})["status"] == "succeeded"
+    monkeypatch.setitem(stage4._config, "credential_keys", (OTHER_KEY, KEY))  # a new key first, the old kept
+    assert platform.get(f"/api/projects/{project_id}/lock").json()["lock"]["verified"] is True
+    monkeypatch.setitem(stage4._config, "credential_keys", (OTHER_KEY,))  # the signing key dropped entirely
+    assert platform.get(f"/api/projects/{project_id}/lock").json()["lock"]["verified"] is False
+
+
+def test_each_price_kind_loads_the_same_from_one_pass(platform):
+    from orbis.catalog.types import SnapshotKind
+    with platform.app_state.sessions() as s:
+        ids = pricing.pin(s, platform.app_state.store, list(SnapshotKind))
+        every = pricing.load_all(s, platform.app_state.store, ids)
+        for kind in SnapshotKind:
+            assert every[kind] == pricing.load(s, platform.app_state.store, ids, kind) and every[kind]
+
+
+def test_a_route_without_traffic_doesnt_blank_its_class_on_the_shortlist():
+    from test_economics import route
+
+    from orbis.platform.shortlist import workloads
+    groups = workloads([route(requests_per_month=5e7), route(model="gpt-4.1", volume=False)])
+    assert [len(v) for v in groups.values()] == [1] and groups["frontier"][0].model == "gpt-4o"
+
+
+def test_stale_results_are_still_shown_with_a_warning(platform):
+    project_id = project_with_traffic(platform, "gpt-4o", requests_per_day=400_000)
+    run_stage(platform, project_id, "roi_assessed")
+    run_stage(platform, project_id, "shortlisted")
+    assert platform.get(f"/api/projects/{project_id}/shortlist").json()["freshness"]["stale"] is False
+    run_stage(platform, project_id, "roi_assessed")  # an upstream re-run stales the shortlist
+    view = platform.get(f"/api/projects/{project_id}/shortlist").json()
+    assert view["shortlist"]["groups"] and view["freshness"]["stale"] is True
+    assert "ROI-assessed re-ran" in view["freshness"]["reason"]
+    rail = {s["stage"]: s for s in platform.get(f"/api/projects/{project_id}").json()["rail"]}
+    assert rail["locked"]["can_start"] is False  # a stale shortlist can't be locked from

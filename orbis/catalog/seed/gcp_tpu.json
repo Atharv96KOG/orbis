@@ -1,0 +1,110 @@
+{
+ "name": "gcp_tpu",
+ "kind": "gpu_offers",
+ "retrieved_at": "2026-10-04T00:00:00+00:00",
+ "note": "Dated seed: Cloud TPU per-chip-hour list prices read from cloud.google.com/tpu/pricing on 2026-10-04. The gcp collector supersedes it when ORBIS_GCP_API_KEY is set.",
+ "sources": [
+  "https://cloud.google.com/tpu/pricing"
+ ],
+ "records": [
+  {
+   "provider": "gcp",
+   "vendor_kind": "hyperscaler",
+   "acquisition": "on_demand",
+   "gpu": "TPU-v6e-32GB",
+   "gpus_per_instance": 1,
+   "instance_type": "Trillium chip",
+   "region": "us-east1",
+   "usd_per_gpu_hour": 2.7,
+   "notes": "Trillium on-demand price per chip-hour in us-east1 (https://cloud.google.com/tpu/pricing, read 2026-10-04)"
+  },
+  {
+   "provider": "gcp",
+   "vendor_kind": "hyperscaler",
+   "acquisition": "reserved_1y",
+   "gpu": "TPU-v6e-32GB",
+   "gpus_per_instance": 1,
+   "instance_type": "Trillium chip",
+   "region": "us-east1",
+   "usd_per_gpu_hour": 1.89,
+   "notes": "Trillium 1-year commitment price per chip-hour in us-east1 (https://cloud.google.com/tpu/pricing, read 2026-10-04)"
+  },
+  {
+   "provider": "gcp",
+   "vendor_kind": "hyperscaler",
+   "acquisition": "reserved_3y",
+   "gpu": "TPU-v6e-32GB",
+   "gpus_per_instance": 1,
+   "instance_type": "Trillium chip",
+   "region": "us-east1",
+   "usd_per_gpu_hour": 1.22,
+   "notes": "Trillium 3-year commitment price per chip-hour in us-east1 (https://cloud.google.com/tpu/pricing, read 2026-10-04)"
+  },
+  {
+   "provider": "gcp",
+   "vendor_kind": "hyperscaler",
+   "acquisition": "on_demand",
+   "gpu": "TPU-v5p-95GB",
+   "gpus_per_instance": 1,
+   "instance_type": "TPU v5p chip",
+   "region": "us-east5",
+   "usd_per_gpu_hour": 4.2,
+   "notes": "TPU v5p on-demand price per chip-hour in us-east5 (https://cloud.google.com/tpu/pricing, read 2026-10-04)"
+  },
+  {
+   "provider": "gcp",
+   "vendor_kind": "hyperscaler",
+   "acquisition": "reserved_1y",
+   "gpu": "TPU-v5p-95GB",
+   "gpus_per_instance": 1,
+   "instance_type": "TPU v5p chip",
+   "region": "us-east5",
+   "usd_per_gpu_hour": 2.94,
+   "notes": "TPU v5p 1-year commitment price per chip-hour in us-east5 (https://cloud.google.com/tpu/pricing, read 2026-10-04)"
+  },
+  {
+   "provider": "gcp",
+   "vendor_kind": "hyperscaler",
+   "acquisition": "reserved_3y",
+   "gpu": "TPU-v5p-95GB",
+   "gpus_per_instance": 1,
+   "instance_type": "TPU v5p chip",
+   "region": "us-east5",
+   "usd_per_gpu_hour": 1.89,
+   "notes": "TPU v5p 3-year commitment price per chip-hour in us-east5 (https://cloud.google.com/tpu/pricing, read 2026-10-04)"
+  },
+  {
+   "provider": "gcp",
+   "vendor_kind": "hyperscaler",
+   "acquisition": "on_demand",
+   "gpu": "TPU-v5e-16GB",
+   "gpus_per_instance": 1,
+   "instance_type": "TPU v5e chip",
+   "region": "us-central1",
+   "usd_per_gpu_hour": 1.2,
+   "notes": "TPU v5e on-demand price per chip-hour in us-central1 (https://cloud.google.com/tpu/pricing, read 2026-10-04)"
+  },
+  {
+   "provider": "gcp",
+   "vendor_kind": "hyperscaler",
+   "acquisition": "reserved_1y",
+   "gpu": "TPU-v5e-16GB",
+   "gpus_per_instance": 1,
+   "instance_type": "TPU v5e chip",
+   "region": "us-central1",
+   "usd_per_gpu_hour": 0.84,
+   "notes": "TPU v5e 1-year commitment price per chip-hour in us-central1 (https://cloud.google.com/tpu/pricing, read 2026-10-04)"
+  },
+  {
+   "provider": "gcp",
+   "vendor_kind": "hyperscaler",
+   "acquisition": "reserved_3y",
+   "gpu": "TPU-v5e-16GB",
+   "gpus_per_instance": 1,
+   "instance_type": "TPU v5e chip",
+   "region": "us-central1",
+   "usd_per_gpu_hour": 0.54,
+   "notes": "TPU v5e 3-year commitment price per chip-hour in us-central1 (https://cloud.google.com/tpu/pricing, read 2026-10-04)"
+  }
+ ]
+}

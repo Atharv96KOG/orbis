@@ -1,0 +1,4 @@
+{"traceId": "c1", "spanId": "s1", "name": "anthropic.chat", "start_time": "2026-09-30T10:00:00Z", "resource": {"service.name": "billing-worker"}, "attributes": {"gen_ai.system": "anthropic", "gen_ai.request.model": "claude-3-5-haiku-20241022", "gen_ai.usage.prompt_tokens": 120, "gen_ai.usage.completion_tokens": 30}}
+{"traceId": "c2", "spanId": "s2", "name": "openai.chat", "start_time": "2026-09-30T10:00:05Z", "service_name": "reports", "attributes": {"llm.vendor": "OpenAI", "llm.request.model": "gpt-4.1"}}
+this line is not json
+{"traceId": "c3", "spanId": "s3", "name": "GET /health", "start_time": "2026-09-30T10:00:06Z", "resource": {"service.name": "checkout-api"}, "attributes": {"http.url": "http://localhost:8080/health"}}

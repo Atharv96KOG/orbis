@@ -272,8 +272,11 @@ def test_discovery_of_an_uploaded_zip_and_the_review_loop(platform, tmp_path):
     with platform.app_state.sessions() as s:
         run = s.get(StageRun, uuid.UUID(started.json()["run"]["id"]))
         assert run.status.value == "succeeded", run.error
-        snapshot_key, detections_key = run.artifacts
+        snapshot_key, detections_key, runtime_key = run.artifacts
+        assert run.headline["frontier_services"].amount == 1 and "traffic_without_code" not in run.headline
     store = platform.app_state.store
+    found = json.loads(store.get(runtime_key))
+    assert found["runtime_evidence"] is False and [e["status"] for e in found["edges"]] == ["no_runtime_evidence"]
     assert workspace.snapshot_files(store.get(snapshot_key))[0] == "Dockerfile"
     assert json.loads(store.get(detections_key))["ruleset_version"].startswith("orbis-rules@")
 

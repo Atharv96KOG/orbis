@@ -43,7 +43,20 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from orbis.connect import explorer
-from orbis.platform import auth, credentials, discovery, inference, stages
+from orbis.platform import (
+    auth,
+    credentials,
+    discovery,
+    evidence,
+    inference,
+    pricing,
+    profiling,
+    quality,
+    roi,
+    runtime,
+    shortlist,
+    stages,
+)
 from orbis.platform.audit import user_actor
 from orbis.platform.db import make_engine, session_factory
 from orbis.platform.jobs import start_thread_worker
@@ -89,6 +102,10 @@ def read_graph(graph_dir: str | None) -> tuple[dict, list, list] | None:
         return None
 
 
+# The stages after the code scan, each a module with configure(settings) and register_routes(app, ...); importing
+# one registers its stage's preparer, gate and executor.
+PHASE_MODULES = (runtime, profiling, pricing, roi, shortlist, quality)
+
 EMPTY_GRAPH = {"generated_at": None, "status": None, "failed_connectors": [], "connectors": [], "entities": [],
                "relationships": [], "candidates": [], "unresolved": []}
 
@@ -118,6 +135,7 @@ class ProjectIn(BaseModel):
 class StageRunIn(BaseModel):
     commit_sha: str | None = None
     snapshot_ids: list[str] = Field(default_factory=list)
+    params: dict[str, Any] = Field(default_factory=dict)  # what a person chose: the candidate to lock, an override
 
 
 class CredentialIn(BaseModel):
@@ -143,7 +161,7 @@ def run_json(r: StageRun) -> dict[str, Any]:
         "id": str(r.id), "stage": r.stage.value, "status": r.status.value,
         "stale": r.stale_at is not None, "stale_reason": r.stale_reason,
         "inputs": {"commit_sha": r.commit_sha, "upstream_run_ids": r.upstream_run_ids,
-                   "snapshot_ids": r.snapshot_ids, "code_version": r.code_version},
+                   "snapshot_ids": r.snapshot_ids, "params": r.params or {}, "code_version": r.code_version},
         "artifacts": r.artifacts, "headline": {k: v.to_dict() for k, v in r.headline.items()}, "error": r.error,
         "created_at": _iso(r.created_at), "started_at": _iso(r.started_at), "finished_at": _iso(r.finished_at),
     }
@@ -152,6 +170,7 @@ def run_json(r: StageRun) -> dict[str, Any]:
 def stage_json(v: stages.StageView) -> dict[str, Any]:
     return {"stage": v.stage.value, "label": v.label, "status": v.status, "can_start": v.can_start,
             "reason": v.reason, "available": v.stage in stages.EXECUTORS,  # False until its milestone lands
+            "override": v.override,  # gated: the param that overrides the gate
             "current_run_id": str(v.current_run.id) if v.current_run else None,
             "latest_run": run_json(v.latest_run) if v.latest_run else None}
 
@@ -171,6 +190,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     store = object_store(settings.object_store)
     keys = credentials.KeyRing(settings.credential_keys)
     discovery.configure(settings)
+    for phase in PHASE_MODULES:
+        phase.configure(settings)
 
     @asynccontextmanager
     async def lifespan(app: FastAPI):
@@ -301,7 +322,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         project = own_project(session, user, project_id)
         try:
             run = stages.start_run(session, project, stage, commit_sha=body.commit_sha,
-                                   snapshot_ids=body.snapshot_ids, created_by=user.id)
+                                   snapshot_ids=body.snapshot_ids, params=body.params, created_by=user.id)
         except stages.StageNotReady as e:
             raise HTTPException(409, str(e)) from None
         session.commit()
@@ -355,6 +376,9 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         return Response(status_code=204)
 
     discovery.register_routes(app, DB=DB, CurrentUser=CurrentUser, own_project=own_project, store=store)
+    for phase in (evidence, *PHASE_MODULES):
+        phase.register_routes(app, DB=DB, CurrentUser=CurrentUser, own_project=own_project, store=store,
+                              settings=settings)
 
     # --- the web shell ----------------------------------------------------------
 
@@ -374,7 +398,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             payload = explorer.explorer_payload(summary, entities, relationships)
             if project:
                 detections, seen_at = inference.call_sites(session, project)
-                extra = inference.overlay(entities, relationships, detections, seen_at)
+                extra = inference.overlay(entities, relationships, detections, seen_at,
+                                          runtime=runtime.runtime_document(session, store, project))
                 payload["entities"] = [*entities, *extra["entities"]]
                 payload["relationships"] = [*relationships, *extra["relationships"]]
                 payload["inference"] = extra["inference"]

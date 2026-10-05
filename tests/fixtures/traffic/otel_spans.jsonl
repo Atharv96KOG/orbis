@@ -1,0 +1,3 @@
+{"name": "anthropic.chat", "start_time": "2026-09-05T10:00:00Z", "end_time": "2026-09-05T10:00:03Z", "attributes": {"llm.system": "Anthropic", "llm.model_name": "claude-3-5-haiku-20241022", "llm.token_count.prompt": 1200, "llm.token_count.completion": 300}, "resource": {"service.name": "support-bot"}}
+{"name": "chat", "start_time": "2026-09-05T10:00:05Z", "end_time": "2026-09-05T10:00:06Z", "attributes": {"gen_ai.system": "aws.bedrock", "gen_ai.request.model": "anthropic.claude-3-5-sonnet-20240620-v1:0", "gen_ai.usage.input_tokens": 900, "gen_ai.usage.output_tokens": 100}, "resource": {"service.name": "claims"}}
+{broken
