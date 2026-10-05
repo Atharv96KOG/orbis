@@ -1,6 +1,7 @@
 """
 The M0 tables: org, user, project, stage_run, job, job_event, credential, audit_log.
 M1 adds repo_source, detection and detector_test_case (migration 0002).
+M2-M4 add evidence, price_snapshot and decision_lock, and stage_run.params (migration 0003).
 
 Later milestones add their own tables (price_observation, lock, ...) with their
 own migrations. Every column type here works on SQLite and Postgres;
@@ -149,7 +150,8 @@ class StageRun(Base):
     # inputs
     commit_sha: Mapped[str | None] = mapped_column(String(64))  # the customer repo's commit
     upstream_run_ids: Mapped[dict[str, str]] = mapped_column(JSON, default=dict)  # stage -> its current run then
-    snapshot_ids: Mapped[list[str]] = mapped_column(JSON, default=list)  # pricing/catalog snapshots read
+    snapshot_ids: Mapped[list[str]] = mapped_column(JSON, default=list)  # evidence and price snapshots read
+    params: Mapped[dict[str, Any]] = mapped_column(JSON, default=dict)  # what a person chose (a candidate to lock)
     code_version: Mapped[str] = mapped_column(String(100))  # the Orbis build that ran it
 
     # outputs
@@ -300,6 +302,7 @@ class Detection(Base):
     service: Mapped[str] = mapped_column(String(300))
     evidence: Mapped[list[str]] = mapped_column(JSON, default=list)
     confidence: Mapped[float] = mapped_column(Float)
+    usage: Mapped[list[dict[str, Any]]] = mapped_column(JSON, default=list)  # how it's used (orbis.detect.usage)
     detector_version: Mapped[str | None] = mapped_column(String(100))  # the ruleset that found it; None if added
     status: Mapped[DetectionStatus] = mapped_column(_enum(DetectionStatus, "detection_status"),
                                                     default=DetectionStatus.PROPOSED)
@@ -336,4 +339,82 @@ class DetectorTestCase(Base):
     detector_version: Mapped[str | None] = mapped_column(String(100))
     note: Mapped[str | None] = mapped_column(Text)
     created_by: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("user.id"))
+    created_at: Mapped[datetime] = mapped_column(UTCDateTime, default=utcnow)
+
+
+# --- M2-M4: evidence, price snapshots, locks ------------------------------------------
+
+class EvidenceKind(StrEnum):
+    """A file a customer hands Orbis, and the stage that reads it."""
+    # Scan (Discovered): runtime evidence of who calls which provider, and infrastructure state
+    OTEL_TRACES = "otel_traces"                    # OTLP JSON / JSONL spans (also read by Profiled, for GenAI spans)
+    SERVICE_GRAPH = "service_graph"                # OTel service-graph metrics, Prometheus text
+    DNS_LOGS = "dns_logs"                          # Route 53 Resolver query logs, CoreDNS logs
+    EGRESS_LOGS = "egress_logs"                    # proxy / Envoy / Squid access logs
+    TERRAFORM_JSON = "terraform_json"              # `terraform show -json` plan or state
+    SERVICE_ALIASES = "service_aliases"            # JSON: IP, pod or host -> service name
+    COST_ALLOCATION = "cost_allocation"            # JSON: the services the customer's cost allocation covers
+    # Traffic fingerprint (Profiled)
+    GATEWAY_LOGS = "gateway_logs"                  # per-request JSONL: LiteLLM, Helicone, Portkey, Langfuse, generic
+    USAGE_EXPORT = "usage_export"                  # daily rollups: OpenAI / Anthropic usage and cost exports
+    # Breakeven and shortlist (ROI-assessed, Shortlisted)
+    ASSUMPTIONS = "assumptions"                    # JSON: the editable TCO assumptions
+    CONTRACTED_RATES = "contracted_rates"          # JSON: negotiated per-token rates
+    # Quality check (Shortlisted): sample prompts the customer chose to share for an eval on their own traffic
+    EVAL_SAMPLES = "eval_samples"                  # JSONL: {"prompt" | "messages", "reference"?}
+
+
+class Evidence(Base):
+    """An uploaded evidence file. Content-addressed and never changed; removing one only hides it from new runs,
+    so a run that read it can still be regenerated."""
+
+    __tablename__ = "evidence"
+    __table_args__ = (Index("ix_evidence_project_kind", "project_id", "kind"),)
+
+    id: Mapped[uuid.UUID] = mapped_column(Uuid, primary_key=True, default=uuid.uuid4)
+    project_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("project.id"))
+    kind: Mapped[EvidenceKind] = mapped_column(_enum(EvidenceKind, "evidence_kind"))
+    name: Mapped[str] = mapped_column(String(300))  # the file name it was uploaded as
+    key: Mapped[str] = mapped_column(String(500))  # object-store key
+    sha256: Mapped[str] = mapped_column(String(64))
+    size: Mapped[int] = mapped_column(BigInteger)
+    created_by: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("user.id"))
+    created_at: Mapped[datetime] = mapped_column(UTCDateTime, default=utcnow)
+    removed_at: Mapped[datetime | None] = mapped_column(UTCDateTime)
+
+
+class PriceSnapshot(Base):
+    """One collection of one price source: the raw response as fetched (hashed, in the object store) and when.
+    Parsing is deterministic, so a run that pinned a snapshot re-reads exactly the prices it priced with."""
+
+    __tablename__ = "price_snapshot"
+    __table_args__ = (Index("ix_price_snapshot_source_at", "source", "retrieved_at"),)
+
+    id: Mapped[uuid.UUID] = mapped_column(Uuid, primary_key=True, default=uuid.uuid4)
+    source: Mapped[str] = mapped_column(String(64))  # litellm | openrouter | shadeform | aws | azure | seed:... (catalog)
+    kind: Mapped[str] = mapped_column(String(32))  # frontier_prices | gpu_offers | managed_endpoints
+    retrieved_at: Mapped[datetime] = mapped_column(UTCDateTime)  # when the source was read (a seed's own date)
+    key: Mapped[str | None] = mapped_column(String(500))  # the raw bytes; None if the collection failed
+    sha256: Mapped[str | None] = mapped_column(String(64))
+    records: Mapped[int] = mapped_column(Integer, default=0)
+    parser_version: Mapped[str] = mapped_column(String(32))
+    status: Mapped[str] = mapped_column(String(16))  # ok | failed
+    error: Mapped[str | None] = mapped_column(Text)
+    created_at: Mapped[datetime] = mapped_column(UTCDateTime, default=utcnow)
+
+
+class DecisionLock(Base):
+    """The signed record of the shortlist candidate a person locked. It scopes everything after it."""
+
+    __tablename__ = "decision_lock"
+
+    id: Mapped[uuid.UUID] = mapped_column(Uuid, primary_key=True, default=uuid.uuid4)
+    project_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("project.id"), index=True)
+    stage_run_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("stage_run.id"), unique=True)  # the Locked run
+    shortlist_run_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("stage_run.id"))
+    candidate_id: Mapped[str] = mapped_column(String(200))
+    record: Mapped[dict[str, Any]] = mapped_column(JSON)  # what was decided, exactly as signed
+    signature: Mapped[str] = mapped_column(String(128))  # HMAC-SHA256 of the canonical record, hex
+    key_id: Mapped[str] = mapped_column(String(16))
+    locked_by: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("user.id"))
     created_at: Mapped[datetime] = mapped_column(UTCDateTime, default=utcnow)

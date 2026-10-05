@@ -1,4 +1,4 @@
-# Orbis platform (M0, M1)
+# Orbis platform (M0-M4)
 
 The persistent layer every Orbis stage builds on (`IMPLEMENTATION_PLAN.md`,
 Phase 0 and milestone M0): a FastAPI app over SQLAlchemy 2 models with Alembic
@@ -34,7 +34,11 @@ starts the one Orbis server on http://127.0.0.1:8008.
      with the same header, logo, theme switch and controls. The phases after
      discovery are run there, in the server's worker thread.
    - A phase whose milestone hasn't landed shows "Not built yet" and can't
-     be run.
+     be run. Stages 1-4 (Discovered through Locked) are built.
+
+Runtime and traffic evidence can be handed over at startup too:
+`./orbis-serve --config ... --evidence egress_logs=egress.jsonl --evidence cost_allocation=alloc.json`
+(any kind from the evidence table below), or uploaded from the Phases view.
 
 It serves on loopback only, with no sign-in (`ORBIS_AUTH=local`). It answers
 only to a loopback Host header and refuses writes from other sites, so
@@ -176,6 +180,51 @@ The detector's own fields never change; a correction is recorded beside them.
 Every correction and addition is saved as a `detector_test_case`, tied to the
 run's snapshot. `python -m orbis.detect.eval --corrections` replays them all.
 
+## Stages 2-4: evidence, prices, the gate and the lock (M2-M4)
+
+Stage runs pin their inputs when they're created, as snapshot IDs, so every
+run can be regenerated: `evidence:<id>` for an uploaded file and
+`price:<id>` for a price snapshot. A run's `params` are what a person chose
+(the candidate to lock, the reason for overriding a gate).
+
+| Stage | Module | Reads | Writes |
+|---|---|---|---|
+| Discovered (runtime layer) | `runtime.py`, `orbis/runtime` | `otel_traces`, `service_graph`, `dns_logs`, `egress_logs`, `terraform_json`, `service_aliases`, `cost_allocation` | `runtime.json`: code vs traffic per (service, provider), every edge labeled by source |
+| Profiled | `profiling.py`, `orbis/traffic` | `gateway_logs`, `usage_export`, `otel_traces`, admin keys (`openai_admin_key`, `anthropic_admin_key` credentials) | `fingerprints.json`: one fingerprint per route, tier computed from its sources |
+| ROI-assessed | `roi.py`, `orbis/economics/breakeven.py` | the fingerprints, `assumptions`, `contracted_rates`, price snapshots | `roi.json`: the breakeven verdict, an interval labeled pre-registration |
+| Shortlisted | `shortlist.py`, `orbis/economics/shortlist.py` | the same | `shortlist.json`: up to 11 options per workload beside "stay on the API", each with its bill, a quality verdict (benchmarks) and data terms |
+| Locked | `shortlist.py` | `params.candidate_id` | `lock.json` and a `decision_lock` row, HMAC-signed |
+
+Shortlisted is gated on ROI-assessed's verdict: while it says "stay on the
+API" (or lacks evidence), the rail shows it as `gated` and a start is refused
+unless `params.override_reason` gives a reason, which the run records.
+
+| Endpoint | What |
+|---|---|
+| `PUT /api/projects/<id>/evidence/<kind>?name=...` (raw body) | upload an evidence file |
+| `GET /api/projects/<id>/evidence`, `DELETE …/evidence/<eid>` | list, or hide one from new runs |
+| `GET /api/projects/<id>/runtime` | the current Discovered run's runtime reconciliation |
+| `GET /api/projects/<id>/fingerprints` | the current Profiled run's fingerprints |
+| `GET`/`PUT /api/projects/<id>/assumptions` | the effective TCO assumptions; set overrides |
+| `GET /api/projects/<id>/roi`, `…/shortlist`, `…/lock` | each stage's current result (the lock with `verified`) |
+| `POST /api/prices/refresh`, `GET /api/prices/snapshots` | refresh the price catalogs; their ages |
+| `POST /api/projects/<id>/quality-checks` `{model, max_samples?, judge_model?}`, `GET …/quality-checks` | the opt-in quality check on the customer's own sample prompts (`eval_samples` evidence, an `openrouter_api_key` credential) |
+
+Every option on the shortlist carries its **bill** (a typical month, line by line: GPUs for average traffic,
+spare capacity for peaks, headroom, the N+1 replica, unused GPUs in whole instances, egress, monitoring,
+engineering and on-call), a **quality verdict** from tagged objective benchmarks (Epoch AI, BFCL;
+`orbis/catalog/benchmarks.py`, with the LMArena preference prior in `orbis/catalog/quality.py` as fallback) or a
+**measured** quality check when one has run
+(`quality.py`), and its **data terms** (`orbis/catalog/data_policy.py`, read by hand from each provider's
+pages, dated, with sources) checked against the assumptions' data requirements: `require_no_training`,
+`max_retention_days`, `require_zero_retention`, `required_certifications`. Options that fail are left out;
+unknown terms are flagged.
+
+`python -m orbis.platform.pricing refresh` refreshes prices from the command
+line. Sources: LiteLLM's price map, OpenRouter (models and per-provider
+endpoints), Shadeform, AWS and Azure list prices, GCP with
+`ORBIS_GCP_API_KEY`, and dated seeds (serverless GPUs, TPU, purchase quotes).
+
 ## Extend it
 
 A stage executor, for example M1's Discovered:
@@ -201,9 +250,12 @@ renders with plain ones (see `migrations/versions/0001_*`).
 
 ## Not yet
 
+See `NEXT_STEPS.md` for the full state of the build and the plan for Stages 5-9.
+
+
 - OAuth is a stub.
-- Only Discovered has an executor.
+- Registered, Simulated, Canaried and Monitored have no executor.
 - The object store is local only.
 - Discovery's SCIP resolution is a later sub-step of M1.
-- Cross-checking an extracted number against an independent source is the
-  pricing reconciliation of M3.
+- The quality check runs only with the customer's sample prompts and an OpenRouter key; until then each
+  option shows the public-preference prior, labeled as such.

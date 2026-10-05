@@ -4,7 +4,8 @@ scan(root): every detection layer over one checkout, as Findings grouped by serv
 The layers run independently and in order:
   1. dependencies
   2. engines, which also say which hosts serve them
-  3. config and IaC: the env index and the Azure deployments
+  3. config and IaC: the env index and the Azure deployments, from HCL and from
+     Terraform plan/state JSON
   4. Semgrep, then resolution of each match, which reads the layers before it
 Nothing is executed and nothing leaves the machine.
 """
@@ -14,11 +15,12 @@ from collections import defaultdict
 from dataclasses import dataclass, field, replace
 from pathlib import Path
 
-from orbis.detect import config, engines, manifests, semgrep
+from orbis.detect import config, engines, manifests, semgrep, tfjson
 from orbis.detect.files import list_files
 from orbis.detect.model import FRONTIER, Finding, Provider
 from orbis.detect.resolve import Resolver
 from orbis.detect.services import Services
+from orbis.detect.usage import UsageAnalyzer
 
 LAYER_ORDER = {"call_site": 0, "config": 1, "dependency": 2, "engine": 3}
 BOTO3 = ("dependency: boto3", "dependency: aioboto3")
@@ -74,9 +76,15 @@ def scan(root: str | Path, *, repo_name: str | None = None, semgrep_binary: str 
     dependencies = manifests.dependency_findings(files, services)
     engine_findings, engine_hosts = engines.scan_engines(files, services)
     configured = config.scan_config(files, services, engine_hosts)
+    tf_findings, tf_deployments = tfjson.scan_terraform_json(files, services, engine_hosts, configured.env)
+    configured.findings += tf_findings
+    configured.azure_deployments.update({k: v for k, v in tf_deployments.items()
+                                         if k not in configured.azure_deployments})
     matches, warnings = semgrep.run(files, semgrep_binary)
     resolver = Resolver(files, services, configured.env, engine_hosts, configured.azure_deployments, dependencies)
     calls = resolver.call_sites(matches)
+    usage = UsageAnalyzer(files, services.of)  # how each call is used, read from the code around it
+    calls = [replace(c, usage=tuple(usage.signals(c.file, c.line))) for c in calls]
 
     supporting = _reconcile([*configured.findings, *dependencies], calls)
     best: dict[tuple, Finding] = {}

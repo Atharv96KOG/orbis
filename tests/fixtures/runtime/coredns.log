@@ -1,0 +1,5 @@
+[INFO] 10.244.1.17:53412 - 4821 "A IN api.anthropic.com. udp 35 false 512" NOERROR qr,rd,ra 120 0.0021s
+[INFO] 10.244.1.17:53413 - 4822 "AAAA IN api.anthropic.com. udp 35 false 512" NOERROR qr,rd,ra 120 0.0019s
+[INFO] [fd00::5]:41000 - 77 "A IN api.openai.com. udp 32 false 512" NOERROR qr,rd,ra 64 0.001s
+[INFO] 10.244.1.30:5353 - 9 "A IN kubernetes.default.svc.cluster.local. udp 54 false 512" NOERROR qr,aa,rd 106 0.0001s
+[ERROR] plugin/errors: 2 api.openai.com. A: read udp timeout

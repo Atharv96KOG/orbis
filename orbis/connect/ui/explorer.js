@@ -1018,6 +1018,23 @@
     select(n, { focusInspector: false });
   }
 
+  // How a call is used (tool calling, agent, extraction, ...), read from the code around it; the evidence on hover.
+  const USE_TAGS = { tool_use: "tools", agent: "agent", structured_output: "JSON", classification: "classifier",
+    retrieval: "RAG", multi_turn: "multi-turn", streaming: "streaming", interactive: "live", batch: "batch",
+    vision: "images", reasoning: "reasoning", embedding: "embeddings" };
+  function usageChips(usage) {
+    const shown = (usage || []).filter((u) => u.strength !== "likely");
+    return shown.length ? shown.map((u) => el("span", { class: `use-chip${u.strength === "measured" ? " measured" : ""}`,
+      title: `${u.strength}: ${u.evidence}`, text: USE_TAGS[u.tag] || u.tag })) : el("span", { class: "seen", text: "—" });
+  }
+
+  function useChip(c) {
+    const decided = (c.usage || []).filter((u) => u.strength !== "likely");
+    const title = (c.usage || []).map((u) => `${USE_TAGS[u.tag] || u.tag} (${u.strength}): ${u.evidence}`).join("\n");
+    return el("span", { class: "use-chip", title: title || "No usage signal in the code around this call" },
+      c.use + (decided.length ? ` · ${decided.slice(0, 3).map((u) => USE_TAGS[u.tag] || u.tag).join(", ")}` : ""));
+  }
+
   function renderInference() {
     const sites = app.model.callSites;
     $("inference-section").hidden = !sites;
@@ -1033,7 +1050,7 @@
       el("ul", { "aria-label": "Model calls" }, sites.map((c) => el("li", {},
         el("button", { class: "inference-item", type: "button", onclick: () => focusCallSite(c) },
           el("span", { class: `orb-dot${c.frontier ? "" : " self-hosted"}`, "aria-hidden": "true" }),
-          el("span", { translate: "no" }, `${endpointName(c)}, ${c.model || "model unresolved"}`),
+          el("span", { translate: "no" }, `${endpointName(c)}, ${c.model || "model unresolved"}`, c.use ? useChip(c) : null),
           el("span", { class: "where id", translate: "no" }, breakable(`${c.file}:${c.line}`)))))));
   }
 
@@ -1173,7 +1190,7 @@
         el("span", { class: `orb-dot${c.frontier ? "" : " self-hosted"}`, "aria-hidden": "true" }),
         el("span", { translate: "no" }, n.type === "inference"
           ? `${c.model || "model unresolved"}, from ${c.service}`
-          : `Calls ${endpointName(c)}, ${c.model || "model unresolved"}`),
+          : `Calls ${endpointName(c)}, ${c.model || "model unresolved"}`, c.use ? useChip(c) : null),
         el("span", { class: "where id", translate: "no" }, breakable(`${c.file}:${c.line}`), `, ${SITE_STATUS[c.status] || c.status}`)));
       if (!calls.length) { // a service on the path: it runs code that calls a model
         for (const l of n.out) {
@@ -1432,11 +1449,44 @@
     syncHash();
   }
 
+  // The view switcher's highlight: one pill that slides onto the pressed button. A click animates it; anything
+  // else that moves the buttons (first paint, the Phases button appearing, fonts loading, a narrower window, the
+  // empty state hiding Graph and List) puts it in place without a slide.
+  const segmented = $("view-graph").closest(".segmented");
+  const thumb = segmented.querySelector(".segmented-thumb");
+
+  function placeThumb(animate) {
+    const pressed = segmented.querySelector('button[aria-pressed="true"]');
+    if (!pressed || pressed.hidden || pressed.offsetParent === null || !pressed.offsetWidth) {
+      thumb.classList.remove("is-placed");
+      return;
+    }
+    const slide = animate && thumb.classList.contains("is-placed");  // never slide in from a stale spot
+    if (!slide) segmented.classList.add("no-slide");
+    // sub-pixel geometry (offsetLeft/offsetWidth round to whole pixels), relative to the pill's padding box
+    const box = pressed.getBoundingClientRect(), track = segmented.getBoundingClientRect();
+    thumb.style.width = `${box.width}px`;
+    thumb.style.transform = `translateX(${box.left - track.left - segmented.clientLeft}px)`;
+    thumb.classList.add("is-placed");
+    if (!slide) {
+      void thumb.offsetWidth;  // commit the jump before transitions come back
+      segmented.classList.remove("no-slide");
+    }
+  }
+
+  if ("ResizeObserver" in window) {
+    const settle = new ResizeObserver(() => placeThumb(false));
+    settle.observe(segmented);
+    for (const b of segmented.querySelectorAll("button")) settle.observe(b);
+  }
+  addEventListener("resize", () => placeThumb(false));
+
   function showView() {
     const view = app.view;
     for (const [id, v] of [["view-graph", "graph"], ["view-list", "list"], ["view-phases", "phases"]]) {
       $(id).setAttribute("aria-pressed", view === v ? "true" : "false");
     }
+    placeThumb(true);
     document.body.classList.toggle("is-phases", view === "phases");
     well.hidden = view !== "graph" || !app.model;
     $("list-view").hidden = view !== "list";
@@ -1756,14 +1806,17 @@
       text: "Maps the system into the identity graph and finds every model call in the code. It runs on this " +
             "machine before the server starts: restart orbis-serve to run it again." },
     { n: 2, title: "Traffic fingerprint", stages: ["profiled"], milestone: "M2",
-      text: "A fingerprint of each model call's real traffic. Volume and seasonality come from the provider's " +
-            "usage and cost APIs; request shape comes from existing telemetry or a metadata-only capture point." },
-    { n: 3, title: "Would self-hosting save money?", stages: ["roi_assessed"], milestone: "M3",
-      text: "Current spend measured from the customer's own bills, API prices reconciled across independent " +
-            "sources, and the full cost of self-hosting. If it doesn't pay, the project stops here with an honest no." },
+      text: "Real request volume, token counts, latency and arrival shape, read from telemetry the system already " +
+            "emits: gateway logs, OTel traces, or the provider's own usage export. No new instrumentation. A route " +
+            "with no traffic yet is labeled T0, never given an invented number." },
+    { n: 3, title: "Breakeven gate", stages: ["roi_assessed"], milestone: "M3",
+      text: "Is self-hosting worth considering at all? An interval, not a point, labeled pre-registration: current " +
+            "spend against the full cost of the alternatives (redundancy, idle capacity, engineering time, egress). " +
+            "The honest answer is often \"stay on the API\", and then nobody sees hardware options." },
     { n: 4, title: "Shortlist, then lock", stages: ["shortlisted", "locked"], milestone: "M4",
-      text: "Open models matched to each frontier model and tested on the customer's own prompts, hardware " +
-            "ranked from live catalogs, then one model, hardware and provider locked as a signed decision." },
+      text: "Every cloud, every accelerator, three ways to pay (rent, buy, pay per use) and managed open-weight " +
+            "endpoints, narrowed to a handful of candidates beside staying on the API. Then one is locked as a signed " +
+            "decision record." },
     { n: 5, title: "Registration run", stages: ["registered"], milestone: "M5",
       text: "The one hardware touch: the locked model profiled on the locked GPU and benchmarked against a " +
             "replay of real traffic, under a hard budget cap." },
@@ -1785,6 +1838,7 @@
     ready: { cls: "neutral", label: "Ready", d: "M8 3.5a4.5 4.5 0 1 1 0 9a4.5 4.5 0 1 1 0-9Z" },
     blocked: { cls: "neutral", label: "Waiting", d: "M5.5 7.5v-2a2.5 2.5 0 0 1 5 0v2M4.5 7.5h7v5.5h-7Z" },
     stale: { cls: "warn", label: "Stale", d: "M8 2.5 14 13H2ZM8 6.5v3M8 11.3v.01" },
+    gated: { cls: "warn", label: "Gated", d: "M5.5 7.5v-2a2.5 2.5 0 0 1 5 0v2M4.5 7.5h7v5.5h-7Z" },
     failed: { cls: "critical", label: "Failed", d: "M8 2.5a5.5 5.5 0 1 1 0 11a5.5 5.5 0 1 1 0-11ZM6 6l4 4M10 6l-4 4" },
     unavailable: { cls: "neutral", label: "Not built yet", d: "M4 8h8" },
     notrun: { cls: "neutral", label: "Not run", d: "M4 8h8" },
@@ -1893,6 +1947,8 @@
     const showPath = app.model && inferenceNodes().length
       ? el("button", { class: "button", type: "button", onclick: () => { setView("graph"); frameInference(true); } }, "Show the inference path")
       : null;
+    const runtime = el("div", { class: "phase-results" });
+    fillRuntime(runtime);
     return el("article", { class: "phase-card", "aria-labelledby": "phase-title" },
       cardHead(ph),
       el("div", { class: "phase-card-body" },
@@ -1908,17 +1964,22 @@
               return el("button", { class: "inference-item", type: "button", onclick: () => site && focusCallSite(site),
                 disabled: !site },
                 el("span", { class: `orb-dot${FRONTIER.has(provider) ? "" : " self-hosted"}`, "aria-hidden": "true" }),
-                el("span", { translate: "no" }, `${PROVIDER_NAMES[provider] || provider}, ${d.effective.model || "model unresolved"}`),
+                el("span", { translate: "no" }, `${PROVIDER_NAMES[provider] || provider}, ${d.effective.model || "model unresolved"}`,
+                  d.use ? useChip(d) : null),
                 el("span", { class: "where id", translate: "no" }, breakable(`${d.file}:${d.line}`)));
-            })])) : null)));
+            })])) : null),
+        runtime));
   }
 
   function phaseCard(ph, byStage, runs, labels) {
+    const results = el("div", { class: "phase-results" });
+    fillResults(ph, byStage, results);
     return el("article", { class: "phase-card", "aria-labelledby": "phase-title" },
       cardHead(ph),
       el("div", { class: "phase-card-body" },
         el("section", { class: "inspector-section" }, el("p", { class: "phase-text", text: ph.text })),
-        ph.stages.map((st) => stageBlock(byStage[st], ph, runs, labels))));
+        ph.stages.map((st) => stageBlock(byStage[st], ph, runs, labels)),
+        results));
   }
 
   function stageNote(s, ph) {
@@ -1930,28 +1991,47 @@
       case "stale": return "Stale: an earlier phase re-ran after it. Run it again to bring it up to date.";
       case "failed": return "The last run failed. The error is below.";
       case "ready": return "Ready to run.";
+      case "gated": return `${s.reason}.`;
       default: return `${s.reason}.`;
     }
   }
 
+  async function startStage(s, params = {}) {
+    try {
+      await api(`/api/projects/${served.project.id}/stages/${s.stage}/runs`,
+        { method: "POST", body: JSON.stringify({ params }) });
+      toast(`${s.label} queued.`);
+    } catch (err) { toast(err.message); }
+    renderPhases();
+  }
+
   function stageBlock(s, ph, runs, labels) {
+    const gated = s.status === "gated";
     const button = el("button", {
-      class: "button", type: "button", disabled: !(s.available && s.can_start),
-      onclick: async () => {
-        button.disabled = true;
-        try {
-          await api(`/api/projects/${served.project.id}/stages/${s.stage}/runs`, { method: "POST", body: "{}" });
-          toast(`${s.label} queued.`);
-        } catch (err) { toast(err.message); }
-        renderPhases();
-      },
+      class: "button", type: "button", disabled: !(s.available && s.can_start) || gated || s.stage === "locked",
+      title: s.stage === "locked" ? "Lock a candidate from the shortlist below" : null,
+      onclick: async () => { button.disabled = true; await startStage(s); },
     }, s.latest_run ? `Run ${s.label} again` : `Run ${s.label}`);
     const recent = runs.filter((r) => r.stage === s.stage).slice(0, 3);
+    let override = null;
+    if (gated && s.override) {
+      const reason = el("input", { class: "field", type: "text", placeholder: "Why go ahead anyway?",
+        "aria-label": "Reason for overriding the gate", maxlength: "500" });
+      override = el("form", { class: "override", onsubmit: async (e) => {
+        e.preventDefault();
+        if (!reason.value.trim()) { toast("Give a reason: the run records it."); return; }
+        await startStage(s, { [s.override]: reason.value.trim() });
+      } }, reason, el("button", { class: "button", type: "submit" }, "Run anyway"));
+    }
     return el("section", { class: "phase-stage" },
       el("div", { class: "phase-stage-head" }, el("h3", {}, `${s.label} `, stateBadge(phaseState(s))), button),
       el("p", { class: "phase-note", text: stageNote(s, ph) }),
-      recent.length ? el("ol", { class: "phase-runs", "aria-label": `${s.label} runs, newest first` },
-        recent.map((r) => runItem(r, labels))) : null);
+      override,
+      recent.length ? el("ol", { class: "phase-runs", "aria-label": `${s.label}: latest run` }, runItem(recent[0], labels)) : null,
+      recent.length > 1 ? el("details", { class: "bill subtle run-history" },
+        el("summary", {}, chevron(), el("span", { text: `Earlier runs (${recent.length - 1})` })),
+        el("ol", { class: "phase-runs", "aria-label": `${s.label}: earlier runs, newest first` },
+          recent.slice(1).map((r) => runItem(r, labels)))) : null);
   }
 
   function runItem(r, labels) {
@@ -1968,6 +2048,694 @@
         el("dt", { text: "upstream runs" }), el("dd", { class: upstream.length ? "id" : null,
           text: upstream.length ? upstream.map(([st, id]) => `${labels[st] || st} ${id.slice(0, 8)}`).join(", ") : "none" }),
         el("dt", { text: "code version" }), el("dd", { class: "id", text: r.inputs.code_version })));
+  }
+
+
+  // ---------------------------------------------------------------- phase results (Stages 1-4)
+
+  const usd = (n) => (n === null || n === undefined || Number.isNaN(n) ? "n/a"
+    : `$${Math.round(n).toLocaleString()}`);
+  const range = (q) => (q ? `${usd(q.p10)} – ${usd(q.p90)}` : "n/a");
+  const big = (n) => (n === null || n === undefined ? "n/a" : n >= 1e9 ? `${(n / 1e9).toFixed(1)}B`
+    : n >= 1e6 ? `${(n / 1e6).toFixed(1)}M` : n >= 1e3 ? `${(n / 1e3).toFixed(1)}k` : fmt(Math.round(n)));
+  const VERDICTS = {
+    evaluate_alternatives: ["good", "Worth evaluating alternatives"], stay_on_api: ["neutral", "Stay on the API"],
+    inconclusive: ["warn", "Inconclusive"], insufficient_evidence: ["warn", "Not enough evidence"],
+    not_assessed: ["neutral", "Nothing to assess"],
+  };
+
+  function tierBadge(tier, title) {
+    const cls = tier === "T2_calibrated" ? "good" : tier === "T1_profiled" ? "active" : "neutral";
+    return el("span", { class: `tier ${cls}`, title: title || null, text: (tier || "T0").split("_")[0] });
+  }
+  function valueText(v, fn = big) { return v ? fn(v.amount) : "unknown"; }
+  function provenance(v) {
+    return v ? `${v.method}, ${v.confidence_tier}: ${v.source}` : "no source measured it";
+  }
+  function table(head, rows, cls = "") {
+    return el("div", { class: `table-wrap ${cls}` }, el("table", { class: "table" },
+      el("thead", {}, el("tr", {}, head.map((h) => el("th", { scope: "col", text: h })))),
+      el("tbody", {}, rows.map((r) => el("tr", {}, r.map((c) => el("td", {}, c)))))));
+  }
+  function staleBanner(freshness) {
+    return freshness && freshness.stale ? el("p", { class: "callout warn", text: "These results are from a stale run" +
+      (freshness.reason ? ` (${freshness.reason})` : "") + ". Run the stage again to bring them up to date." }) : null;
+  }
+  function section(title, ...children) {
+    return el("section", { class: "result-section" }, el("h4", { class: "result-title", text: title }), ...children);
+  }
+
+  function uploader(kinds, note) {
+    const select = el("select", { class: "field", "aria-label": "Evidence kind" },
+      kinds.map(([k, label]) => el("option", { value: k, text: label })));
+    const file = el("input", { class: "field", type: "file", "aria-label": "Evidence file" });
+    const form = el("form", { class: "uploader", onsubmit: async (e) => {
+      e.preventDefault();
+      const f = file.files && file.files[0];
+      if (!f) { toast("Choose a file first."); return; }
+      try {
+        const res = await fetch(`/api/projects/${served.project.id}/evidence/${select.value}?name=${encodeURIComponent(f.name)}`,
+          { method: "PUT", credentials: "same-origin", body: f });
+        const body = await res.json().catch(() => null);
+        if (!res.ok) throw new Error(body && body.detail ? String(body.detail) : `The server answered ${res.status}.`);
+        toast(`${f.name} added. Run the stage again to read it.`);
+        renderPhases();
+      } catch (err) { toast(err.message); }
+    } }, select, file, el("button", { class: "button", type: "submit" }, "Add evidence"));
+    return section("Evidence", el("p", { class: "phase-note", text: note }), form);
+  }
+
+  async function evidenceList(kinds) {
+    const { evidence } = await api(`/api/projects/${served.project.id}/evidence`);
+    const mine = evidence.filter((e) => kinds.includes(e.kind));
+    if (!mine.length) return null;
+    return el("ul", { class: "evidence-list" }, mine.map((e) => el("li", {},
+      el("span", { translate: "no", text: e.name }), el("span", { class: "seen", text: ` ${e.kind}, ${big(e.size)} bytes` }),
+      el("button", { class: "link", type: "button", onclick: async () => {
+        try { await api(`/api/projects/${served.project.id}/evidence/${e.id}`, { method: "DELETE" }); renderPhases(); }
+        catch (err) { toast(err.message); }
+      } }, "remove"))));
+  }
+
+  async function fillResults(ph, byStage, box) {
+    const token = phases.token;
+    try {
+      const parts = ph.n === 2 ? await fingerprintResults()
+        : ph.n === 3 ? await roiResults()
+        : ph.n === 4 ? await shortlistResults(byStage) : [];
+      if (token === phases.token) box.replaceChildren(...parts.filter(Boolean));
+    } catch (err) {
+      if (token === phases.token) box.replaceChildren(el("p", { class: "phase-error", text: err.message }));
+    }
+  }
+
+
+  // Stage 1, the runtime layer ----------------------------------------------------------
+  const RUNTIME_KINDS = [["otel_traces", "OpenTelemetry traces"], ["service_graph", "OTel service-graph metrics"],
+    ["dns_logs", "DNS query logs (Route 53 Resolver, CoreDNS)"], ["egress_logs", "Egress / proxy logs (Envoy, Squid)"],
+    ["terraform_json", "Terraform plan or state JSON"], ["service_aliases", "Service aliases (IP or pod -> service)"],
+    ["cost_allocation", "Cost allocation (which services are allocated)"]];
+  const EDGE_STATUS = { matched: "In code and in traffic", in_code_no_traffic: "In code, no traffic seen",
+    traffic_no_code: "Traffic, no code found", not_covered: "In code; the runtime evidence doesn't cover it",
+    no_runtime_evidence: "In code; no runtime evidence yet" };
+
+  async function fillRuntime(box) {
+    const token = phases.token;
+    try {
+      const doc = await api(`/api/projects/${served.project.id}/runtime`);
+      const out = [];
+      const sum = doc.summary || {};
+      if (doc.run) {
+        if (sum.unallocated_frontier_services) out.push(el("div", { class: "verdict warn" },
+          el("strong", { text: `${plural(sum.unallocated_frontier_services, "service")} calling a frontier API ${sum.unallocated_frontier_services === 1 ? "is" : "are"} not in your cost allocation` }),
+          el("span", { text: (doc.findings.unallocated || []).map((u) => `${u.service} (${u.providers.map((pv) => PROVIDER_NAMES[pv] || pv).join(", ")})`).join(", ") })));
+        const edges = doc.edges || [];
+        if (edges.length) out.push(section("Who calls which provider, and how we know",
+          el("p", { class: "phase-note", text: (doc.notes || [])[0] || "" }),
+          table(["Service", "Provider", "Status", "Evidence"], edges.map((e) => [
+            el("span", { translate: "no", text: e.service }), PROVIDER_NAMES[e.provider] || e.provider,
+            EDGE_STATUS[e.status] || e.status,
+            el("span", { title: (e.evidence || []).slice(0, 6).join("\n") }, (e.sources || []).join(", "),
+              e.runtime_count ? ` · ${big(e.runtime_count)} seen` : "", e.allocated === false ? " · unallocated" : ""),
+          ]))));
+        if ((doc.findings && doc.findings.unattributed_clients || []).length) out.push(section("Clients we couldn't attribute",
+          el("p", { class: "phase-note", text: "Add a service-aliases file mapping these IPs or pods to services." }),
+          el("ul", { class: "plain" }, doc.findings.unattributed_clients.slice(0, 12).map((c) =>
+            el("li", { translate: "no", text: `${c.client} -> ${PROVIDER_NAMES[c.provider] || c.provider} (${c.host}, ${big(c.count)} via ${c.kind})` })))));
+        if ((doc.evidence || []).length) out.push(section("Runtime evidence read", table(["File", "Kind", "Parsed", "Malformed", "Provider hits"],
+          doc.evidence.map((e) => [el("span", { translate: "no", text: e.name }), e.kind, fmt(e.parsed || 0), fmt(e.malformed || 0), fmt(e.provider_hits || 0)]))));
+      }
+      out.push(uploader(RUNTIME_KINDS, "Runtime and infrastructure evidence, read-only. Discovery reads it on its next " +
+        "run: restart orbis-serve (or pass --evidence KIND=PATH to it)."));
+      out.push(await evidenceList(RUNTIME_KINDS.map(([k]) => k)));
+      if (token === phases.token) box.replaceChildren(...out.filter(Boolean));
+    } catch (err) {
+      if (token === phases.token) box.replaceChildren(el("p", { class: "phase-error", text: err.message }));
+    }
+  }
+
+  // Stage 2 ------------------------------------------------------------------------------
+  const TRAFFIC_KINDS = [["usage_export", "Usage or cost export (OpenAI, Anthropic, CSV)"],
+    ["gateway_logs", "Gateway logs (LiteLLM, Helicone, Portkey, Langfuse)"], ["otel_traces", "OpenTelemetry traces"]];
+
+  async function fingerprintResults() {
+    const doc = await api(`/api/projects/${served.project.id}/fingerprints`);
+    const out = [uploader(TRAFFIC_KINDS, "Passive: read what the system already emits. Admin keys stored under " +
+      "Credentials (openai_admin_key, anthropic_admin_key) are pulled too."),
+      await evidenceList(TRAFFIC_KINDS.map(([k]) => k))];
+    if (!doc.run) return out;
+    out.push(staleBanner({ stale: doc.run.stale, reason: doc.run.stale_reason }));
+    if (doc.no_traffic) out.push(el("p", { class: "callout warn", text: "No traffic evidence yet: every route is T0, " +
+      "with no volume. Add a usage export or gateway logs to measure it." }));
+    out.push(section("Routes", table(["Route", "Used as", "Requests / month", "Tokens in / out", "Spend / month", "Peak / mean",
+      "Arrivals", "Tier"], doc.routes.map((r) => [
+      el("span", { translate: "no" }, `${PROVIDER_NAMES[r.provider] || r.provider} ${r.model}`,
+        el("br"), el("span", { class: "seen", text: r.service || "all services" })),
+      el("span", { class: "chips-inline" }, usageChips(r.usage)),
+      el("span", { title: provenance(r.requests_per_month), text: valueText(r.requests_per_month) }),
+      `${valueText(r.input_tokens_per_month)} / ${valueText(r.output_tokens_per_month)}`,
+      el("span", { title: provenance(r.spend_usd_per_month), text: r.spend_usd_per_month ? usd(r.spend_usd_per_month.amount) : "not measured" }),
+      r.peak_to_mean ? `${r.peak_to_mean.amount.toFixed(1)}x${r.peak_to_mean.method === "prior" ? " (prior)" : ""}` : "n/a",
+      r.arrival_cv ? `CV ${r.arrival_cv.amount.toFixed(2)}${r.arrival_cv.amount > 1 ? ", bursty" : ""}` +
+        (r.arrival_cv.method === "prior" ? " (prior)" : "") +
+        (Object.keys(r.arrival_family_mix || {}).length ? `; ${Object.entries(r.arrival_family_mix)
+          .sort((a, b) => b[1] - a[1]).map(([f, w]) => `${f} ${Math.round(w * 100)}%`).join(", ")}` : "") : "not measured",
+      tierBadge(r.tier, (r.tier_reasons || []).join("; ")),
+    ]))));
+    out.push(section("Sources", table(["File", "Kind", "Read", "Rejected", "Notes"], doc.sources.map((src) => [
+      el("span", { translate: "no", text: src.name || src.kind }), src.kind, fmt(src.records || 0), fmt(src.rejected || 0),
+      [src.legacy_otel_attributes ? `${src.legacy_otel_attributes} spans used legacy GenAI attribute names (normalized)` : null,
+        ...(src.notes || [])].filter(Boolean).join("; ") || "",
+    ]))));
+    const um = doc.unmatched || {};
+    if ((um.detected_without_traffic || []).length || (um.traffic_without_detection || []).length) {
+      out.push(section("Code and traffic, reconciled",
+        el("p", { class: "phase-note", text: "Both are findings, neither is a bug: code that's never called, and traffic from code the scan didn't see." }),
+        el("ul", { class: "plain" },
+          (um.detected_without_traffic || []).map((d) => el("li", { text: `In code, no traffic: ${d.provider || ""} ${d.model || ""} ${d.service ? `(${d.service})` : ""}` })),
+          (um.traffic_without_detection || []).map((d) => el("li", { text: `Traffic, no code found: ${d.provider || ""} ${d.model || ""} ${d.service ? `(${d.service})` : ""}` })))));
+    }
+    return out;
+  }
+
+  // Stage 3 ------------------------------------------------------------------------------
+  // A costing report on what the customer runs today, and the point at which a switch would pay. The specific
+  // options (which provider, which GPU, which way to pay) are Stage 4's job; Stage 3 names only the three ways
+  // to replace an API, and the cheapest of each, to decide whether that's worth looking at.
+  const CATEGORY_LABELS = { managed_endpoint: "Hosted open model", dedicated: "Your own GPUs", serverless: "Serverless GPUs" };
+  const CATEGORY_HINTS = {
+    managed_endpoint: "an open-weight model on a provider's API, paid per token: nothing to run",
+    dedicated: "rented, reserved or bought GPUs you run: the cost includes everything it takes",
+    serverless: "your own model on per-second GPUs: you pay only while requests run",
+  };
+
+  const chevron = () => icon("0 0 16 16", "chev", "M6 4l4 4-4 4");
+
+  function billDetails(bill, title = "Cost breakdown") {
+    if (!bill || !(bill.lines || []).length) return null;
+    const rows = bill.lines.map((l) => el("tr", {},
+      el("th", { scope: "row" }, el("span", { class: "bill-label", text: l.label }), el("span", { class: "bill-why", text: l.why })),
+      el("td", { class: "num", text: usd(l.usd) })));
+    const foot = [el("tr", { class: "bill-total" }, el("th", { scope: "row", text: "Typical month" }),
+      el("td", { class: "num", text: usd(bill.typical_usd_per_month) }))];
+    const extra = [];
+    if (bill.utilization !== undefined && bill.utilization !== null) {
+      extra.push(el("p", { class: "bill-note", text: `GPUs are busy about ${Math.round(bill.utilization * 100)}% of the time` +
+        (bill.idle_usd_per_month ? `: roughly ${usd(bill.idle_usd_per_month)} a month pays for idle capacity (already in the lines above).` : ".") }));
+    }
+    if (bill.per_gpu_month) {
+      const g = bill.per_gpu_month;
+      extra.push(el("p", { class: "bill-note", text: `Each owned GPU per month: ${usd(g.purchase_amortized)} purchase (amortized, less resale), ${usd(g.power)} power, ${usd(g.colocation)} colocation.` }));
+    }
+    extra.push(el("p", { class: "bill-note", text: `Basis: ${bill.basis}.` }));
+    return el("details", { class: "bill" },
+      el("summary", {}, chevron(), el("span", { text: title })),
+      el("table", { class: "bill-table" }, el("tbody", {}, rows), el("tfoot", {}, foot)), ...extra);
+  }
+
+  // A win rate reads as a quality score ("56% = 44% worse"); it isn't one. Badges say it in words; the number, with
+  // what 50% means, is in the tooltip and the details.
+  function savedIn(p) {
+    const pct = Math.round((p || 0) * 100);
+    return pct >= 100 ? "cheaper in every scenario" : pct <= 0 ? "cheaper in no scenario" : `cheaper in ${pct}% of scenarios`;
+  }
+  const QUALITY_WORDS = { "likely better": "better", "about the same": "on par", "noticeably weaker": "noticeably weaker",
+    "much weaker": "much weaker" };
+  const qualityWord = (p) => (p >= 0.55 ? "better" : p >= 0.45 ? "on par" : p >= 0.35 ? "noticeably weaker" : "much weaker");
+
+  function qualityPill(q) {
+    if (!q) return null;
+    if (!q.available) return el("span", { class: "pill neutral", title: q.why || "", text: "quality: no public data" });
+    const cls = q.band === "likely better" || q.band === "about the same" ? "good" : q.band === "noticeably weaker" ? "warn" : "critical";
+    return el("span", { class: `pill ${cls}`, title: `${q.text} 50% means people can't tell them apart.`,
+      text: `quality: ${QUALITY_WORDS[q.band] || q.band}` });
+  }
+
+  function measuredPill(m) {
+    const cls = m.win_rate >= 0.45 ? "good" : m.win_rate >= 0.35 ? "warn" : "critical";
+    return el("span", { class: `pill ${cls} strong`, title: `Preferred in ${Math.round(m.win_rate * 100)}% of ${m.n} blind comparisons on your prompts (50% = no difference). ${m.note}`,
+      text: `spot check: ${qualityWord(m.win_rate)} (n=${m.n})` });
+  }
+
+  function measuredBlock(m) {
+    return el("div", { class: "measured" },
+      el("p", { class: "bill-note strong-note", text: `Spot check on ${m.n} of your sample prompts: preferred ${Math.round(m.win_rate * 100)}% of the time ` +
+        `(${Math.round(m.low * 100)}–${Math.round(m.high * 100)}%, 95% interval) · ${m.wins} wins, ${m.ties} ties, ${m.losses} losses against ${m.current_id}.` }),
+      el("p", { class: "bill-note" }, `${m.note}. Debiased as in `, cite(m.judge_citation),
+        `. Checked ${formatDate(m.finished_at) || m.finished_at}.` + (m.failed ? ` ${m.failed} samples couldn't be judged.` : "")));
+  }
+
+  function dataPill(dp) {
+    if (!dp) return null;
+    const map = { meets: ["good", "data terms OK"], does_not_meet: ["critical", "data terms fail"], unknown: ["warn", "data terms unknown"] };
+    const [cls, text] = map[dp.status] || ["neutral", dp.status];
+    return el("span", { class: `pill ${cls}`, title: dp.summary, text });
+  }
+
+  function rangeNote(rb) {
+    if (!rb) return null;
+    return el("details", { class: "bill subtle" },
+      el("summary", {}, chevron(), el("span", { text: "How these ranges are made" })),
+      el("p", { class: "bill-note", text: `Each range is ${rb.reading}.` }),
+      el("p", { class: "bill-note", text: `Varied each time: ${rb.varied.join("; ")}.` }));
+  }
+
+  const stat = (label, value, sub, ...extra) => el("div", { class: "stat" },
+    el("span", { class: "stat-label", text: label }),
+    el("span", { class: "stat-value num" }, value.replace(/ \/mo$/, ""), / \/mo$/.test(value) ? el("span", { class: "stat-unit", text: " /mo" }) : null),
+    sub ? el("span", { class: "stat-sub", text: sub }) : null, ...extra);
+
+  async function roiResults() {
+    const [{ roi, freshness }, { assumptions }] = await Promise.all([
+      api(`/api/projects/${served.project.id}/roi`), api(`/api/projects/${served.project.id}/assumptions`)]);
+    const out = [];
+    if (roi) {
+      out.push(staleBanner(freshness));
+      const [cls, label] = VERDICTS[roi.verdict] || ["neutral", roi.verdict];
+      const t = roi.totals || {};
+      out.push(el("div", { class: `verdict ${cls}` }, el("strong", { text: label }), el("span", { text: roi.reason }),
+        t.api_usd_per_month_p50 ? el("span", { class: "verdict-figures" },
+          `Today: ${usd(t.api_usd_per_month_p50)} a month on APIs`,
+          t.saving_usd_per_month_p50 ? ` · typical saving if you switch: ${usd(t.saving_usd_per_month_p50)} a month` : "") : null,
+        el("span", { class: "seen", text: "Pre-registration: GPU throughput is an analytical estimate until a registration run measures it. Stage 4 lists the specific options." })));
+      for (const r of roi.routes) out.push(routeReport(r));
+      if ((roi.price_review || []).length) out.push(section("Prices in conflict (for review, never averaged)",
+        el("ul", { class: "plain" }, roi.price_review.map((p) => el("li", { text: `${p.provider} ${p.model}: sources differ by ${Math.round(p.spread_pct * 100)}%` })))));
+      if ((roi.notes || []).length) out.push(el("ul", { class: "plain notes" }, roi.notes.map((n) => el("li", { text: n }))));
+    }
+    out.push(assumptionsEditor(assumptions));
+    out.push(el("details", { class: "bill section-details" },
+      el("summary", {}, chevron(), el("span", { text: "Your contracted rates (optional)" })),
+      uploader([["contracted_rates", "Contracted per-token rates (JSON or CSV)"]],
+        "Negotiated rates win over list prices. A cost export in the traffic fingerprint wins over both."),
+      await evidenceList(["contracted_rates", "assumptions"])));
+    return out;
+  }
+
+  function routeReport(r) {
+    const [vcls, vlabel] = VERDICTS[r.verdict] || ["neutral", r.verdict];
+    const head = el("div", { class: "route-head" },
+      el("h4", { class: "result-title", translate: "no", text: r.name }), el("span", { class: `pill ${vcls}`, text: vlabel }));
+    if (!r.api_cost_usd_per_month) {
+      return el("section", { class: "result-section route" }, head, el("p", { class: "phase-text", text: r.reason }),
+        r.cheapest_experiment ? el("p", { class: "callout", text: `Cheapest way to find out: ${r.cheapest_experiment}.` }) : null);
+    }
+    const sp = r.switch_point || {};
+    const cats = r.categories || {};
+    const order = ["managed_endpoint", "dedicated", "serverless"].filter((k) => cats[k]);
+    const best = order.map((k) => [k, cats[k]]).sort((a, b) => a[1].cost_usd_per_month.p50 - b[1].cost_usd_per_month.p50)[0];
+    const saving = best ? best[1].saving_usd_per_month : null;
+
+    // The three numbers that answer the question
+    const summary = el("div", { class: "summary-row" },
+      stat("You pay today", usd(r.api_cost_usd_per_month.p50) + " /mo",
+        `${big(sp.tokens_per_day_today)} tokens a day${sp.api_usd_per_mtok != null ? ` · $${sp.api_usd_per_mtok.toFixed(2)} per million` : ""}`),
+      best ? stat("Cheapest alternative", `${range(best[1].cost_usd_per_month)} /mo`, `${CATEGORY_LABELS[best[0]]}: ${best[1].label}`,
+        profilePill(best[1].quality_profile, best[1].quality_estimate)) : null,
+      saving ? stat(saving.p90 <= 0 ? "It would cost" : "Saving", saving.p90 <= 0 ? `${usd(-saving.p50)} more` : `${range(saving)} /mo`,
+        `cheaper in ${Math.round((best[1].cheaper_probability || 0) * 100)}% of simulations`) : null);
+
+    // When to switch: one row per way of paying, because they pay off differently
+    const be = r.breakeven_tokens_per_day || {};
+    const today = sp.tokens_per_day_today || 0;
+    const rows = [];
+    if (cats.managed_endpoint && sp.managed_usd_per_mtok != null && sp.api_usd_per_mtok != null) {
+      const cheaper = sp.managed_usd_per_mtok < sp.api_usd_per_mtok;
+      rows.push([CATEGORY_LABELS.managed_endpoint, "paid per token, like the API: no volume threshold",
+        cheaper ? `Now, if quality holds ($${sp.managed_usd_per_mtok.toFixed(2)} vs $${sp.api_usd_per_mtok.toFixed(2)} per million)` : "Never at today's prices", null]);
+    }
+    if (be.p50) {
+      const status = today >= (be.p90 || Infinity) ? "Now: you're past break-even even on pessimistic assumptions"
+        : today >= be.p50 ? "Now: you're past the typical break-even"
+        : today >= be.p10 ? "Borderline: you're inside the uncertain range"
+        : `At about ${sp.dedicated_multiple_of_today}x today's volume`;
+      const max = Math.max(be.p90 || be.p50 * 2, today) * 1.15;
+      const pos = (x) => `${Math.min(100, (x / max) * 100).toFixed(1)}%`;
+      rows.push([CATEGORY_LABELS.dedicated, "a fixed monthly cost: pays off above a volume",
+        `${status} (break-even ≈ ${big(be.p50)}/day, range ${big(be.p10)}–${be.p90 ? big(be.p90) : "never"})`,
+        el("div", { class: "meter", role: "img", "aria-label": `Break-even ${big(be.p10)} to ${be.p90 ? big(be.p90) : "never"}, today ${big(today)}` },
+          el("span", { class: "meter-zone", style: `left:${pos(be.p10)};width:calc(${pos(be.p90 || max)} - ${pos(be.p10)})` }),
+          el("span", { class: "meter-mark be", style: `left:${pos(be.p50)}`, title: `typical break-even ${big(be.p50)}` }),
+          el("span", { class: "meter-mark today", style: `left:${pos(today)}`, title: `today ${big(today)}` }))]);
+    }
+    const when = rows.length ? el("div", { class: "panel" }, el("h5", { class: "panel-title", text: "When to switch" }),
+      el("div", { class: "switch-table" }, rows.map(([name, how, answer, meter]) => el("div", { class: "switch-row" },
+        el("div", {}, el("span", { class: "cat-name", text: name }), el("span", { class: "cat-hint", text: how })),
+        el("div", {}, el("span", { class: "switch-answer", text: answer }), meter)))),
+      rows.length > 1 && be.p50 ? el("div", { class: "meter-legend" }, el("span", { class: "lg today", text: "today" }),
+        el("span", { class: "lg be", text: "typical break-even" }), el("span", { class: "lg zone", text: "break-even range" })) : null) : null;
+
+    // Everything behind the numbers, folded away
+    const altRows = order.map((k) => {
+      const c = cats[k];
+      const s = c.saving_usd_per_month || {};
+      return el("div", { class: "cat-row" },
+        el("div", { class: "cat-main" }, el("span", { class: "cat-name", text: CATEGORY_LABELS[k] }),
+          el("span", { class: "cat-example", translate: "no", text: c.label })),
+        el("div", { class: "cat-figs" }, el("span", { class: "num cat-cost", text: `${range(c.cost_usd_per_month)} /mo` }),
+          el("span", { class: `num cat-saving ${s.p10 > 0 ? "good" : s.p90 <= 0 ? "bad" : "mixed"}`,
+            text: s.p90 <= 0 ? `costs ${usd(-s.p50)} more` : `saves ${range(s)}` })),
+        el("div", { class: "cat-more" }, billDetails(c.bill)));
+    });
+    let calc = null;
+    if ((r.calculator_spread || []).length) {
+      const top = Math.max(...r.calculator_spread.map((c) => c.breakeven_tokens_per_day || 0), 1);
+      calc = el("div", { class: "detail-block" }, el("h5", { class: "panel-title", text: "Why free calculators disagree" }),
+        el("p", { class: "phase-note", text: "Break-even for your own GPUs, as the costs calculators usually leave out are added back:" }),
+        el("ol", { class: "steps" }, r.calculator_spread.map((c, i) => el("li", {},
+          el("span", { class: "step-label", text: c.assumptions }),
+          el("span", { class: "step-track" }, el("span", { class: `step-fill${i === r.calculator_spread.length - 1 ? " ours" : ""}`, style: `width:${((c.breakeven_tokens_per_day || 0) / top * 100).toFixed(1)}%` })),
+          el("span", { class: "step-value num", text: c.breakeven_tokens_per_day === null ? "never" : `${big(c.breakeven_tokens_per_day)}/day` })))));
+    }
+    const moves = (r.sensitivity || []).length ? el("div", { class: "detail-block" },
+      el("h5", { class: "panel-title", text: "What would change the answer" }),
+      table(["Assumption", "Saving if low", "Saving if high", "Flips it?"], r.sensitivity.slice(0, 4).map((x) => [
+        el("span", { title: x.assumption, text: x.why || x.assumption }), usd(x.saving_p50_at_low), usd(x.saving_p50_at_high), x.flips ? "yes" : "no"]))) : null;
+    const details = el("details", { class: "bill more" },
+      el("summary", {}, chevron(), el("span", { text: "Details: bills, alternatives, calculators, sensitivity" })),
+      el("div", { class: "detail-block" }, el("h5", { class: "panel-title", text: "Today's bill" }), billTable(r.api_bill)),
+      altRows.length ? el("div", { class: "detail-block" }, el("h5", { class: "panel-title", text: "Cheapest of each alternative" }), altRows) : null,
+      calc, moves, rangeNote(r.range_basis),
+      el("ul", { class: "plain notes" }, (r.caveats || []).map((c) => el("li", { text: c }))));
+    return el("section", { class: "result-section route" }, head,
+      r.cheapest_experiment ? el("p", { class: "callout", text: `Cheapest way to settle it: ${r.cheapest_experiment}.` }) : null,
+      summary, when, details);
+  }
+
+  function assumptionsEditor(assumptions) {
+    const editable = {};
+    for (const k of (assumptions.overridden || [])) {
+      const v = assumptions[k];
+      editable[k] = v && typeof v === "object" && !Array.isArray(v) && "mode" in v ? { mode: v.mode, low: v.low, high: v.high } : v;
+    }
+    const area = el("textarea", { class: "field code", rows: "6", spellcheck: "false", "aria-label": "Assumption overrides (JSON)" });
+    area.value = JSON.stringify(editable, null, 2);
+    const shown = ["ops_fte", "fte_cost_usd_per_year", "utilization_ceiling", "headroom", "throughput_efficiency",
+      "min_replicas", "slo_ttft_ms", "slo_tpot_ms", "amortization_years", "egress_usd_per_gb",
+      "require_no_training", "max_retention_days", "require_zero_retention", "quality_focus", "min_quality_win_rate"];
+    const show = (v) => (v === null || v === undefined ? "any" : Array.isArray(v) ? (v.length ? v.join(", ") : "none") : String(v));
+    return el("details", { class: "bill section-details" },
+      el("summary", {}, chevron(), el("span", { text: "Assumptions behind these numbers (editable)" })),
+      el("p", { class: "phase-note", text: "Every assumption is explicit; ranged ones are sampled across their range. Set overrides as JSON (a number fixes a ranged one), then run the stage again. Data and quality requirements filter Stage 4." }),
+      table(["Assumption", "Value", "Range"], shown.filter((k) => k in assumptions).map((k) => {
+        const v = assumptions[k];
+        const ranged = v && typeof v === "object" && !Array.isArray(v);
+        return [el("span", { title: ranged && v.why ? v.why : null, text: k }), ranged ? String(v.mode) : show(v), ranged ? `${v.low} – ${v.high}` : "fixed"];
+      })),
+      el("form", { class: "assumptions", onsubmit: async (e) => {
+        e.preventDefault();
+        let body;
+        try { body = JSON.parse(area.value || "{}"); } catch (err) { toast(`That isn't JSON: ${err.message}`); return; }
+        try {
+          await api(`/api/projects/${served.project.id}/assumptions`, { method: "PUT", body: JSON.stringify(body) });
+          toast("Assumptions saved. Run the stage again to use them.");
+          renderPhases();
+        } catch (err) { toast(err.message); }
+      } }, area, el("button", { class: "button", type: "submit" }, "Save assumptions")));
+  }
+
+  // Stage 4 ------------------------------------------------------------------------------
+  // Every specific option, browsable: filter by kind, sort by cost, saving or quality, and open any option's
+  // bill, quality estimate and data terms. The baseline (stay on the API) stays pinned on top.
+  const OPTION_KINDS = { all: "All", parity: "Same quality or better", managed_endpoint: "Hosted open models", dedicated: "Your own GPUs",
+    serverless: "Serverless", cloud: "AWS · Azure · GCP" };
+  const atParity = (c) => {
+    if (c.quality_measured) return c.quality_measured.win_rate >= 0.45;
+    const p = c.quality_profile;
+    if (p && p.verdict !== "not_measured") return p.verdict === "better" || p.verdict === "on_par";
+    return !!(c.quality_estimate && c.quality_estimate.available && c.quality_estimate.win_rate >= 0.45);
+  };
+  function profilePill(p, q) {
+    if (!p || p.verdict === "not_measured") return qualityPill(q);
+    const weakOn = (p.rows || []).filter((r) => r.counted && r.benchmark !== "eci" && (r.verdict === "weaker" || r.verdict === "much_weaker"));
+    const [cls, text] = {
+      better: ["good", "quality: better"], on_par: ["good", "quality: on par"],
+      mixed: ["warn", `quality: weaker on ${weakOn.length ? weakOn[0].capability.toLowerCase() : "some tasks"}${weakOn.length > 1 ? ` +${weakOn.length - 1}` : ""}`],
+      weaker: ["warn", "quality: weaker"], much_weaker: ["critical", "quality: much weaker"] }[p.verdict] || ["neutral", p.verdict];
+    return el("span", { class: `pill ${cls}`, title: p.text, text });
+  }
+  const inFilter = (c, f) => f === "all" || (f === "parity" ? atParity(c) : f === "cloud" ? !!c.cloud : optionKind(c) === f);
+  const listStates = new Map();  // workload -> {filter, sort}: kept across re-renders, separate per workload
+  const optionKind = (c) => (c.kind === "managed_endpoint" ? "managed_endpoint" : c.kind === "self_host"
+    ? (c.acquisition === "serverless" ? "serverless" : "dedicated") : "baseline");
+  const ACQ_WORDS = { per_token: "per token", on_demand: "rented on demand", autoscaled: "rented, autoscaled", spot: "spot (interruptible)",
+    reserved_1y: "reserved 1 year", reserved_3y: "reserved 3 years", serverless: "per second", buy: "bought", hybrid: "owned base + rented peaks", api: "today's API" };
+
+  async function shortlistResults(byStage) {
+    const [{ shortlist, freshness }, { lock }, checks] = await Promise.all([
+      api(`/api/projects/${served.project.id}/shortlist`), api(`/api/projects/${served.project.id}/lock`),
+      api(`/api/projects/${served.project.id}/quality-checks`)]);
+    const out = [];
+    if (lock) {
+      const d = lock.record.decision;
+      const lockClass = !lock.verified ? "critical" : lock.freshness && lock.freshness.stale ? "warn" : "good";
+      out.push(el("div", { class: `verdict ${lockClass}` },
+        el("strong", { text: (lock.verified ? "Locked, signature verifies" : "Locked, but the signature does NOT verify") +
+          (lock.freshness && lock.freshness.stale ? " (stale: the shortlist changed after this lock)" : "") }),
+        el("span", { text: `${optionTitle(d)}: ${d.model} on ${d.provider}, ${range(d.cost_usd_per_month.total)} / month` }),
+        el("span", { class: "seen id", text: `Locked ${formatDate(lock.record.locked_at)} · HMAC-SHA256 ${lock.signature.slice(0, 16)}…` })));
+    }
+    if (!shortlist) return out;
+    out.push(staleBanner(freshness));
+    if (shortlist.gate && shortlist.gate.override_reason) out.push(el("p", { class: "callout warn",
+      text: `Run past the breakeven gate (ROI-assessed said ${shortlist.gate.roi_verdict}). Reason given: ${shortlist.gate.override_reason}` }));
+    const canLock = byStage.locked && byStage.locked.can_start;
+    out.push(qualityCheckPanel(shortlist, checks));
+    for (const g of shortlist.groups) out.push(optionGroup(g, canLock, byStage));
+    if ((shortlist.notes || []).length) out.push(el("ul", { class: "plain notes" }, shortlist.notes.map((n) => el("li", { text: n }))));
+    return out;
+  }
+
+  function qualityCheckPanel(shortlist, checks) {
+    const supported = new Set(checks.supported_models || []);
+    const running = new Set(checks.running || []);
+    if (running.size) watchQualityChecks(running);
+    const steps = [];
+    steps.push(el("li", { class: checks.samples.length ? "done" : "" },
+      el("strong", { text: "Share sample prompts. " }),
+      checks.samples.length ? `${checks.samples[checks.samples.length - 1].name} is shared.` : "A JSON-lines file of real requests, one per line: {\"prompt\": \"...\"} or {\"messages\": [...]}, optionally with \"reference\": the answer your current model gave. 30–100 is enough.",
+      uploaderInline("eval_samples")));
+    const key = el("input", { class: "field", type: "password", placeholder: "sk-or-…", autocomplete: "off", "aria-label": "OpenRouter API key" });
+    steps.push(el("li", { class: checks.has_key ? "done" : "" },
+      el("strong", { text: "Add an OpenRouter key. " }),
+      checks.has_key ? "A key is stored (encrypted; every use is audit-logged)." : "It runs the candidate and your current model; it's stored encrypted and every use is audit-logged.",
+      checks.has_key ? null : el("form", { class: "uploader", onsubmit: async (e) => {
+        e.preventDefault();
+        if (!key.value.trim()) return;
+        try {
+          await api("/api/credentials", { method: "POST", body: JSON.stringify({ kind: "openrouter_api_key", name: `openrouter-${Date.now()}`, secret: key.value.trim() }) });
+          toast("Key stored."); renderPhases();
+        } catch (err) { toast(err.message); }
+      } }, key, el("button", { class: "button small", type: "submit" }, "Store key"))));
+    const ready = checks.samples.length && checks.has_key;
+    const groups = shortlist.groups.map((g) => {
+      const models = [...new Set(g.candidates.filter((c) => c.kind !== "frontier_api").map((c) => c.model))].filter((m) => supported.has(m));
+      if (!models.length) return null;
+      return el("div", { class: "qc-group" }, el("p", { class: "qc-against", translate: "no", text: `Against ${g.frontier_model}` }),
+        el("div", { class: "qc-models" }, models.map((m) => {
+          const k = `${m}|${g.frontier_model}`;
+          const r = (checks.results || {})[k];
+          return el("div", { class: "qc-model" },
+            el("span", { class: "qc-name", translate: "no", text: m }),
+            running.has(k) ? el("span", { class: "pill neutral", text: "checking…" })
+              : r && r.win_rate !== undefined ? [measuredPill(r), r.last_error ? el("span", { class: "pill warn", title: r.last_error, text: "re-check failed" }) : null]
+              : r && r.error ? el("span", { class: "pill critical", title: r.error, text: "check failed" }) : null,
+            el("button", { class: "button small", type: "button", disabled: !ready || running.has(k), onclick: async () => {
+              try {
+                await api(`/api/projects/${served.project.id}/quality-checks`, { method: "POST", body: JSON.stringify({ model: m, frontier_model: g.frontier_model }) });
+                toast(`Checking ${m} against ${g.frontier_model}…`); renderPhases();
+              } catch (err) { toast(err.message); }
+            } }, r ? "Check again" : "Check"));
+        })));
+    }).filter(Boolean);
+    steps.push(el("li", {}, el("strong", { text: "Run a check per model. " }),
+      "Each prompt goes to the candidate and to the model it would replace; a judge from a third vendor compares the two answers blind, in both orders, and only verdicts that hold either way count. Only verdicts are kept.",
+      groups));
+    const measuredAny = Object.values(checks.results || {}).some((r) => r.win_rate !== undefined);
+    return el("details", { class: "bill section-details qc", open: measuredAny || running.size ? true : null },
+      el("summary", {}, chevron(), el("span", { text: "Optional: spot-check quality on your own prompts" })),
+      el("p", { class: "phase-note", text: "Quality figures on each option are a public prior. A spot check runs your sample prompts through a candidate and your current model and compares the answers blind. It catches big gaps; it isn't a full eval of your production calls (system prompts, tools, retrieved context), which your own eval tooling should do before you switch. Prompts go through OpenRouter to the candidate's host and your current provider." }),
+      el("ol", { class: "qc-steps" }, steps));
+  }
+
+  // While checks run, poll their status quietly and redraw only when one finishes: a redraw every few seconds
+  // would close whatever the reader has opened.
+  function watchQualityChecks(running) {
+    clearTimeout(phases.qcTimer);
+    const token = phases.token;
+    phases.qcTimer = setTimeout(async () => {
+      if (token !== phases.token || app.view !== "phases") return;
+      try {
+        const now = new Set((await api(`/api/projects/${served.project.id}/quality-checks`)).running || []);
+        if ([...running].some((k) => !now.has(k))) renderPhases(); else watchQualityChecks(running);
+      } catch { watchQualityChecks(running); }
+    }, 3000);
+  }
+
+  function uploaderInline(kind) {
+    const file = el("input", { class: "field", type: "file", accept: ".jsonl,.json,.txt", "aria-label": "Sample prompts file" });
+    return el("form", { class: "uploader", onsubmit: async (e) => {
+      e.preventDefault();
+      const f = file.files && file.files[0];
+      if (!f) { toast("Choose a file first."); return; }
+      try {
+        const res = await fetch(`/api/projects/${served.project.id}/evidence/${kind}?name=${encodeURIComponent(f.name)}`,
+          { method: "PUT", credentials: "same-origin", body: f });
+        const body = await res.json().catch(() => null);
+        if (!res.ok) throw new Error(body && body.detail ? String(body.detail) : `The server answered ${res.status}.`);
+        toast(`${f.name} shared.`); renderPhases();
+      } catch (err) { toast(err.message); }
+    } }, file, el("button", { class: "button small", type: "submit" }, "Share"));
+  }
+
+  function optionTitle(c) {
+    return c.kind === "frontier_api" ? "Stay on the API" : c.kind === "managed_endpoint" ? "Hosted open model"
+      : c.acquisition === "serverless" ? "Serverless GPUs" : "Your own GPUs";
+  }
+
+  function optionGroup(g, canLock, byStage) {
+    if (!listStates.has(g.workload)) {  // open on the options that keep today's quality, when there are any
+      const any = g.candidates.some((c) => c.kind !== "frontier_api" && atParity(c));
+      listStates.set(g.workload, { filter: any ? "parity" : "all", sort: "cost" });
+    }
+    const listState = listStates.get(g.workload);
+    const baseline = g.candidates.find((c) => c.kind === "frontier_api");
+    const options = g.candidates.filter((c) => c.kind !== "frontier_api");
+    const list = el("div", { class: "options" });
+    const counts = Object.fromEntries(Object.keys(OPTION_KINDS).map((k) => [k, options.filter((c) => inFilter(c, k)).length]));
+    const draw = () => {
+      const shown = options.filter((c) => inFilter(c, listState.filter));
+      const key = { cost: (c) => c.cost_usd_per_month.total.p50, saving: (c) => -((c.saving_vs_api_usd_per_month || {}).p50 || 0),
+        quality: (c) => -((c.quality_estimate && c.quality_estimate.available) ? c.quality_estimate.win_rate : -1) }[listState.sort];
+      shown.sort((a, b) => key(a) - key(b));
+      list.replaceChildren(...(shown.length ? shown.map((c) => optionCard(c, canLock, byStage))
+        : [el("p", { class: "phase-note", text: "No options of this kind made the shortlist." })]));
+    };
+    const chips = el("div", { class: "chips", role: "group", "aria-label": "Show" }, Object.entries(OPTION_KINDS).map(([k, label]) =>
+      el("button", { class: "chip", type: "button", "aria-pressed": listState.filter === k ? "true" : "false", disabled: !counts[k],
+        onclick: (e) => { listState.filter = k; for (const b of e.currentTarget.parentNode.children) b.setAttribute("aria-pressed", b === e.currentTarget ? "true" : "false"); draw(); } },
+        `${label} `, el("span", { class: "chip-count", text: String(counts[k]) }))));
+    const sort = el("select", { class: "field", "aria-label": "Sort by", onchange: (e) => { listState.sort = e.target.value; draw(); } },
+      [["cost", "Sort: lowest cost"], ["saving", "Sort: biggest saving"], ["quality", "Sort: best quality"]].map(([v, t]) =>
+        el("option", { value: v, text: t, selected: listState.sort === v ? true : null })));
+    draw();
+    const req = g.requirements || {};
+    const reqText = [req.require_no_training ? "no training on your data" : null,
+      req.max_retention_days !== null && req.max_retention_days !== undefined ? `retention ≤ ${req.max_retention_days} days` : null,
+      req.require_zero_retention ? "zero retention available" : null,
+      (req.required_certifications || []).length ? req.required_certifications.join(", ") : null,
+      req.min_quality_win_rate ? `quality ≥ ${Math.round(req.min_quality_win_rate * 100)}%` : null].filter(Boolean).join(" · ");
+    const parity = options.filter(atParity).sort((a, b) => a.cost_usd_per_month.total.p50 - b.cost_usd_per_month.total.p50);
+    const closest = options.filter((c) => c.quality_estimate && c.quality_estimate.available)
+      .sort((a, b) => b.quality_estimate.win_rate - a.quality_estimate.win_rate)[0];
+    const verdictLine = parity.length
+      ? el("p", { class: "group-summary good-text" }, el("strong", { text: `${plural(parity.length, "option")} match today's quality` }),
+        ` (rated about as good as ${g.frontier_model} or better), from ${usd(parity[0].cost_usd_per_month.total.p50)}/mo: ${parity[0].model} · ${parity[0].provider}.`)
+      : el("p", { class: "group-summary warn-text" }, el("strong", { text: "No option matches today's quality" }),
+        closest ? `. The closest is ${closest.model} (~${Math.round(closest.quality_estimate.win_rate * 100)}%); staying on the API may be the right call.` : ".");
+    const u = g.usage || {};
+    const usageLine = (u.usage || []).length ? el("p", { class: "group-summary" }, el("strong", { text: "How it's used: " }),
+      el("span", { class: "chips-inline" }, usageChips(u.usage)),
+      (u.effects || []).length ? ` → ${u.effects.join("; ")}.` : "") : null;
+    return el("section", { class: "result-section" },
+      el("div", { class: "route-head" }, el("h4", { class: "result-title", translate: "no", text: `${g.workload}: ${g.frontier_model}` })),
+      verdictLine, usageLine,
+      el("p", { class: "phase-note", text: `Priced ${plural(g.considered.options_priced || 0, "option")} across ${plural(g.considered.providers || 0, "provider")} and ${plural((g.considered.accelerators || []).length, "accelerator")} for ${(g.considered.models || []).join(", ")}; these are the best of them. ${g.class_reason || ""}` }),
+      reqText ? el("p", { class: "phase-note", text: `Your requirements: ${reqText} (data terms reviewed ${req.data_terms_reviewed ? formatDate(req.data_terms_reviewed) || req.data_terms_reviewed : "not yet"}). Change them under Assumptions in phase 3.` }) : null,
+      baseline ? optionCard(baseline, false, byStage, true) : null,
+      el("div", { class: "toolbar" }, chips, sort), list, rangeNote(g.range_basis),
+      (g.notes || []).length ? el("ul", { class: "plain notes" }, g.notes.map((n) => el("li", { text: n }))) : null);
+  }
+
+  function optionCard(c, canLock, byStage, baseline = false) {
+    const cost = c.cost_usd_per_month.total;
+    const s = c.saving_vs_api_usd_per_month;
+    const hw = (c.hardware || []).map((h) => `${h.tp}× ${h.gpu} ${h.precision}`).join(" + ");
+    const lockBtn = baseline ? null : el("button", { class: "button small", type: "button", disabled: !canLock,
+      title: canLock ? null : "Locked can start once this shortlist is current",
+      onclick: async () => {
+        if (!confirm(`Lock ${c.model} on ${c.provider} (${ACQ_WORDS[c.acquisition] || c.acquisition})? This writes a signed decision record.`)) return;
+        await startStage(byStage.locked, { candidate_id: c.id });
+      } }, "Lock this");
+    const quality = baseline ? null : c.quality_measured ? measuredPill(c.quality_measured) : profilePill(c.quality_profile, c.quality_estimate);
+    const details = el("details", { class: "bill more" },
+      el("summary", {}, chevron(), el("span", { text: "Details" })),
+      el("div", { class: "detail-grid" },
+        el("div", { class: "detail-block" }, el("h5", { class: "panel-title", text: "Cost breakdown" }), billTable(c.bill)),
+        baseline ? null : el("div", { class: "detail-block" }, el("h5", { class: "panel-title", text: "Quality" }), qualityBody(c.quality_estimate, c.quality_measured, c.quality_profile)),
+        el("div", { class: "detail-block" }, el("h5", { class: "panel-title", text: "Data handling" }), dataBody(c.data_policy))));
+    return el("article", { class: `option${baseline ? " baseline" : ""}` },
+      el("div", { class: "option-top" },
+        el("div", { class: "option-title" },
+          el("span", { class: "option-kind", text: optionTitle(c) }),
+          el("span", { class: "option-name", translate: "no", text: baseline ? `${c.model} (what you run today)` : `${c.model} · ${c.provider}` }),
+          el("span", { class: "option-how", text: [ACQ_WORDS[c.acquisition] || c.acquisition, hw].filter(Boolean).join(" · ") })),
+        el("div", { class: "option-figs" },
+          el("span", { class: "num option-cost", text: cost.p10 === cost.p90 ? usd(cost.p50) : range(cost) }),
+          el("span", { class: "option-per", text: "per month" }),
+          s ? el("span", { class: `num option-saving ${s.p10 > 0 ? "good" : s.p90 <= 0 ? "bad" : "mixed"}`,
+            title: "Share of the 2,000 simulated scenarios (prices, traffic, utilization drawn from their ranges) in which this option costs less than today's API",
+            text: s.p90 <= 0 ? `${usd(-s.p50)} more than today` : `saves ${usd(s.p50)} · ${savedIn(c.cheaper_than_api_probability)}` }) : null),
+        lockBtn),
+      el("div", { class: "option-foot" },
+        el("div", { class: "option-tags" }, quality, dataPill(c.data_policy), c.cloud ? el("span", { class: "pill neutral", text: `in ${c.cloud}` }) : null,
+          c.features_unconfirmed ? el("span", { class: "pill warn", title: (c.notes || []).find((n) => n.startsWith("support for")) || "", text: "feature support unconfirmed" }) : null,
+          c.stale_prices ? el("span", { class: "pill warn", text: "stale prices" }) : null),
+        details));
+  }
+
+  function billTable(bill) {
+    if (!bill || !(bill.lines || []).length) return el("p", { class: "bill-note", text: "No itemized bill for this option." });
+    const extra = [];
+    if (bill.utilization != null) extra.push(el("p", { class: "bill-note", text: `GPUs busy about ${Math.round(bill.utilization * 100)}% of the time` +
+      (bill.idle_usd_per_month ? `; about ${usd(bill.idle_usd_per_month)} a month pays for idle capacity (included above).` : ".") }));
+    if (bill.per_gpu_month) extra.push(el("p", { class: "bill-note", text: `Per owned GPU per month: ${usd(bill.per_gpu_month.purchase_amortized)} purchase (amortized), ${usd(bill.per_gpu_month.power)} power, ${usd(bill.per_gpu_month.colocation)} colocation.` }));
+    return el("div", {}, el("table", { class: "bill-table" },
+      el("tbody", {}, bill.lines.map((l) => el("tr", {},
+        el("th", { scope: "row" }, el("span", { class: "bill-label", text: l.label }), el("span", { class: "bill-why", text: l.why })),
+        el("td", { class: "num", text: usd(l.usd) })))),
+      el("tfoot", {}, el("tr", { class: "bill-total" }, el("th", { scope: "row", text: "Typical month" }), el("td", { class: "num", text: usd(bill.typical_usd_per_month) })))),
+      ...extra);
+  }
+
+  const VERDICT_WORDS = { better: "better", on_par: "on par", weaker: "weaker", much_weaker: "much weaker" };
+  const cite = (c) => (c ? el("a", { href: c.url, target: "_blank", rel: "noopener noreferrer", text: `${c.by} (${c.year})`, title: c.title }) : null);
+
+  function qualityBody(q, measured, p) {
+    const parts = [];
+    if (measured) parts.push(measuredBlock(measured));
+    if (p && (p.rows || []).length) {
+      parts.push(el("p", { class: "bill-note strong-note", text: p.text }),
+        el("div", { class: "table-wrap" }, el("table", { class: "table bench" },
+          el("thead", {}, el("tr", {}, ["Capability", "Benchmark", "Today", "This model", "", "Source"].map((h) => el("th", { scope: "col", text: h })))),
+          el("tbody", {}, p.rows.map((r) => el("tr", { class: r.counted ? null : "uncounted", title: r.counted ? null : "Not counted for this workload" },
+            el("td", { text: r.capability }), el("td", { text: r.name }),
+            el("td", { class: "num" }, r.today_link ? el("a", { href: r.today_link, target: "_blank", rel: "noopener noreferrer", text: String(r.today), title: r.today_entry }) : String(r.today)),
+            el("td", { class: "num" }, r.candidate_link ? el("a", { href: r.candidate_link, target: "_blank", rel: "noopener noreferrer", text: String(r.candidate), title: r.candidate_entry }) : String(r.candidate)),
+            el("td", {}, el("span", { class: `verdict-word ${r.verdict}`, text: VERDICT_WORDS[r.verdict] || r.verdict })),
+            el("td", {}, cite(r.citation))))))),
+        el("p", { class: "bill-note", text: `${p.method} Rows in grey aren't counted for this workload (${p.focus_reason}). Each score links to the run or leaderboard it came from.` }));
+    }
+    if (q && q.available) {
+      parts.push(el("p", { class: "bill-note" }, `Human preference: people preferred it over today's model in ${Math.round(q.win_rate * 100)}% of blind comparisons (50% = no difference) · `,
+        cite(q.citation), ` · LMArena, ${q.published}.`));
+    }
+    if (!parts.length) parts.push(el("p", { class: "bill-note", text: "Not on the public benchmarks yet. Test it on your own prompts before relying on it." }));
+    parts.push(el("p", { class: "bill-note", text: (p && p.caveat) || (q && q.caveat) || "" }));
+    return el("div", {}, ...parts);
+  }
+
+  function dataBody(dp) {
+    if (!dp) return el("p", { class: "bill-note", text: "Not reviewed." });
+    const rows = [["Trains on your data", { no: "No", opt_in: "Only if you opt in", opt_out: "Unless you opt out", yes: "Yes", unknown: "Not stated" }[dp.trains_on_api_data] || dp.trains_on_api_data],
+      ["Prompt retention", dp.retention || "Not stated"],
+      ["Zero-retention option", dp.zero_retention_available === true ? "Yes" : dp.zero_retention_available === false ? "No" : "Not stated"]];
+    if ((dp.certifications || []).length) rows.push(["Certifications", dp.certifications.join(", ")]);
+    return el("div", {}, el("dl", { class: "props wide" }, rows.flatMap(([k, v]) => [el("dt", { text: k }), el("dd", { text: v })])),
+      (dp.reasons || []).length ? el("p", { class: "bill-note", text: dp.reasons.join("; ") + "." }) : null,
+      (dp.sources || []).length ? el("p", { class: "bill-note" }, "Source: ",
+        dp.sources.slice(0, 2).flatMap((u, i) => [i ? ", " : "", el("a", { href: u, target: "_blank", rel: "noopener noreferrer", text: new URL(u).hostname })]),
+        ` (${dp.basis}).`) : el("p", { class: "bill-note", text: dp.basis ? `${dp.basis}.` : "" }));
   }
 
   // ---------------------------------------------------------------- loading
@@ -2079,6 +2847,7 @@
       served.project = payload.app.project || null;
       $("view-phases").hidden = false;
       $("view-phases").closest(".segmented").classList.add("has-phases");
+      placeThumb(false);
       for (const e of document.querySelectorAll(".served-only")) e.hidden = false;
     }
     if (payload) load(normalizePayload(payload)); else showEmpty();

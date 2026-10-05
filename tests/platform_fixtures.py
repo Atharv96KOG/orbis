@@ -39,9 +39,10 @@ def register(monkeypatch):
 
 @pytest.fixture
 def generic_stages(monkeypatch):
-    """The stage machine as M0 defines it: no stage-specific preparer or executor (discovery adds Discovered's)."""
-    for registry in (stages.PREPARERS, stages.EXECUTORS):
-        monkeypatch.delitem(registry, Stage.DISCOVERED, raising=False)
+    """The stage machine as M0 defines it: no stage-specific preparer, executor or gate (the milestones add theirs)."""
+    for registry in (stages.PREPARERS, stages.EXECUTORS, stages.GATES):
+        for stage in Stage:
+            monkeypatch.delitem(registry, stage, raising=False)
 
 
 def new_project(session, name="checkout-service", org_name="Acme") -> Project:

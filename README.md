@@ -1,5 +1,9 @@
 # Orbis MVP
 
+> **Start with [`NEXT_STEPS.md`](NEXT_STEPS.md)**: the current build (the platform, Stages 1–4), how to run it
+> (`demo/platform/start.sh`), what's known to be weak, and the plan for Stages 5–9. The rest of this file describes
+> the first prototype (`demo/run_demo.py`).
+
 A working, end-to-end slice of Orbis: submit a repo, get a twin, get a
 workload fingerprint, get a configuration recommendation with an honest
 confidence level -- including the refusal case, which is the single most

@@ -1,0 +1,7 @@
+# HELP traces_service_graph_request_total Total count of requests between two nodes
+# TYPE traces_service_graph_request_total counter
+traces_service_graph_request_total{client="search-api",server="api.openai.com",connection_type="virtual_node"} 1520
+traces_service_graph_request_total{client="search-api",server="orders-db",connection_type="database"} 99
+traces_service_graph_request_failed_total{client="search-api",server="api.openai.com"} 3
+traces_service_graph_request_total{client="checkout-api",server="generativelanguage.googleapis.com"} 0
+garbage{

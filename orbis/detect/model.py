@@ -41,15 +41,19 @@ class Finding:
     service: str
     evidence: tuple[str, ...] = field(default=())
     confidence: float = 0.5
+    usage: tuple = field(default=(), compare=False)  # orbis.detect.usage Signals: how this call is used
 
     @property
     def frontier(self) -> bool:
         return self.provider in FRONTIER
 
     def to_dict(self) -> dict[str, Any]:
-        return {"layer": self.layer.value, "file": self.file, "line": self.line, "provider": self.provider.value,
-                "model": self.model, "service": self.service, "evidence": list(self.evidence),
-                "confidence": round(self.confidence, 2)}
+        out = {"layer": self.layer.value, "file": self.file, "line": self.line, "provider": self.provider.value,
+               "model": self.model, "service": self.service, "evidence": list(self.evidence),
+               "confidence": round(self.confidence, 2)}
+        if self.usage:
+            out["usage"] = [u.to_dict() if hasattr(u, "to_dict") else u for u in self.usage]
+        return out
 
     @classmethod
     def from_dict(cls, data: dict[str, Any]) -> Finding:

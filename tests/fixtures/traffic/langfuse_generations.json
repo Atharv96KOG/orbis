@@ -1,0 +1,5 @@
+{"data": [
+ {"id": "gen-1", "type": "GENERATION", "traceId": "t1", "name": "answer", "startTime": "2026-09-02T08:00:00.000Z", "endTime": "2026-09-02T08:00:01.800Z", "completionStartTime": "2026-09-02T08:00:00.350Z", "model": "gpt-4o-2024-08-06", "usage": {"input": 2100, "output": 310, "total": 2410, "unit": "TOKENS"}, "metadata": {"service": "search"}, "level": "DEFAULT"},
+ {"id": "gen-2", "type": "GENERATION", "traceId": "t2", "name": "answer", "startTime": "2026-09-02T08:00:03.000Z", "endTime": "2026-09-02T08:00:04.000Z", "model": "gpt-4o", "usageDetails": {"input": 1500, "output": 120, "cache_read": 1024}, "metadata": {"service": "search"}, "level": "ERROR"},
+ {"id": "gen-3", "type": "GENERATION", "traceId": "t3", "name": "answer", "startTime": "2026-09-02T08:00:06.000Z", "endTime": "2026-09-02T08:00:07.000Z", "model": null, "usage": {"input": 5, "output": 5}}
+], "meta": {"page": 1, "limit": 50, "totalItems": 3, "totalPages": 1}}

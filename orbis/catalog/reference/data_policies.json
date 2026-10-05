@@ -1,0 +1,361 @@
+{
+  "retrieved_at": "2026-10-05T00:00:00+00:00",
+  "source": "providers' own documentation, read by hand",
+  "note": "Dated seed: terms change; re-check before relying on it.",
+  "policies": [
+    {
+      "slug": "together",
+      "name": "Together AI",
+      "trains_on_api_data": "opt_in",
+      "prompt_retention": "stored by default ('Store prompts and model responses' on) for product improvement; duration not stated",
+      "retention_days": null,
+      "zero_retention_available": true,
+      "certifications": [],
+      "regions": null,
+      "sources": [
+        "https://www.together.ai/privacy",
+        "https://docs.together.ai/docs/privacy-and-security",
+        "https://docs.together.ai/docs/zero-data-retention"
+      ],
+      "notes": "Admins can turn off prompt storage to enable ZDR (also disables passthrough models); serverless has no region selection; SOC 2/HIPAA claims appear only on marketing pages not read, so certifications left empty."
+    },
+    {
+      "slug": "fireworks",
+      "name": "Fireworks AI",
+      "trains_on_api_data": "no",
+      "prompt_retention": "not stored for open-model inference (in memory only); Response API store=true keeps data 30 days",
+      "retention_days": 0,
+      "zero_retention_available": true,
+      "certifications": ["SOC 2 Type II", "HIPAA (BAA available)"],
+      "regions": "US-only serverless option available",
+      "sources": [
+        "https://docs.fireworks.ai/guides/security_compliance/data_handling",
+        "https://docs.fireworks.ai/guides/security_compliance/data_security",
+        "https://docs.fireworks.ai/faq/enterprise/compliance/certifications",
+        "https://fireworks.ai/terms-of-service"
+      ],
+      "notes": "ToS 3.6 'Zero Data Retention': will not train on or retain Content beyond service needs, excluding Response API/fine-tuning/agent features; certifications page says 'HIPAA Certified' (BAA availability not explicitly stated); trust.fireworks.ai did not render."
+    },
+    {
+      "slug": "deepinfra",
+      "name": "DeepInfra",
+      "trains_on_api_data": "no",
+      "prompt_retention": "not stored; held in memory during inference, content not logged (metadata only)",
+      "retention_days": 0,
+      "zero_retention_available": null,
+      "certifications": [],
+      "regions": null,
+      "sources": [
+        "https://docs.deepinfra.com/account/data-privacy"
+      ],
+      "notes": "Exceptions: Google/Anthropic models follow those vendors' policies; image outputs and bulk inference stored briefly; no certifications found on page read."
+    },
+    {
+      "slug": "novita",
+      "name": "Novita AI",
+      "trains_on_api_data": "no",
+      "prompt_retention": "unknown",
+      "retention_days": null,
+      "zero_retention_available": null,
+      "certifications": [],
+      "regions": null,
+      "sources": [
+        "https://novita.ai/legal/privacy-policy"
+      ],
+      "notes": "Privacy policy says Personal Information will not be used for model training and shows an AICPA SOC 2 badge (type unstated); trust.novita.ai pages did not render, so ZDR/retention claims there could not be confirmed."
+    },
+    {
+      "slug": "nebius",
+      "name": "Nebius AI Studio / Token Factory",
+      "trains_on_api_data": "no",
+      "prompt_retention": "retained by default for speculative decoding unless ZDR is enabled; duration not stated",
+      "retention_days": null,
+      "zero_retention_available": true,
+      "certifications": ["SOC 2 Type II", "ISO 27001", "GDPR DPA"],
+      "regions": "public endpoints: region dynamic; dedicated endpoints: fixed region; fine-tuning data stored in EU",
+      "sources": [
+        "https://docs.tokenfactory.nebius.com/legal/legal-quick-guide"
+      ],
+      "notes": "Content not used to train in either mode; ZDR is an org-level setting that may reduce speed; page also says 'HIPAA-ready' (BAA not stated) and ISO 27701; search snippets conflicted on whether ZDR is default."
+    },
+    {
+      "slug": "groq",
+      "name": "Groq",
+      "trains_on_api_data": "no",
+      "prompt_retention": "not retained by default; may be logged up to 30 days for troubleshooting/abuse investigation",
+      "retention_days": 30,
+      "zero_retention_available": true,
+      "certifications": ["HIPAA (BAA available)", "GDPR DPA"],
+      "regions": "US (data retained in GCP buckets in the US)",
+      "sources": [
+        "https://console.groq.com/docs/your-data",
+        "https://console.groq.com/docs/legal/services-agreement",
+        "https://console.groq.com/docs/legal/customer-business-associate-addendum"
+      ],
+      "notes": "Services Agreement 4.2 bars training on Inputs/Outputs without permission; BAA covers GA paid services only; SOC 2 not confirmed on a Groq page that loaded (trust center 404/blank)."
+    },
+    {
+      "slug": "baseten",
+      "name": "Baseten",
+      "trains_on_api_data": "unknown",
+      "prompt_retention": "not stored for synchronous inference (ZDR); async inputs kept until processing completes",
+      "retention_days": 0,
+      "zero_retention_available": true,
+      "certifications": ["SOC 2 Type II", "HIPAA (BAA available)", "GDPR DPA"],
+      "regions": "multiple clouds/regions globally; regional deployments available",
+      "sources": [
+        "https://docs.baseten.co/observability/security",
+        "https://docs.baseten.co/hosting-options/cloud"
+      ],
+      "notes": "Docs say 'HIPAA compliance' and 'GDPR compliance programs' (BAA/DPA wording not explicit); training on customer data not addressed; trust.baseten.co did not render."
+    },
+    {
+      "slug": "coreweave",
+      "name": "CoreWeave (W&B Inference)",
+      "trains_on_api_data": "unknown",
+      "prompt_retention": "unknown",
+      "retention_days": null,
+      "zero_retention_available": null,
+      "certifications": [],
+      "regions": null,
+      "sources": [
+        "https://docs.coreweave.com/inference",
+        "https://docs.coreweave.com/products/inference/serverless.md",
+        "https://docs.coreweave.com/ko/support/models/tags/privacy"
+      ],
+      "notes": "No inference-specific data-use or retention policy found on CoreWeave/W&B docs read; Weave tracing (if used) logs prompts/responses with configurable TTL, which is a customer-side feature."
+    },
+    {
+      "slug": "sambanova",
+      "name": "SambaNova Cloud",
+      "trains_on_api_data": "unknown",
+      "prompt_retention": "product page claims SambaCloud never sees or collects user data or prompts",
+      "retention_days": 0,
+      "zero_retention_available": null,
+      "certifications": [],
+      "regions": null,
+      "sources": [
+        "https://sambanova.ai/products/sambacloud",
+        "https://sambanova.ai/privacy-policy",
+        "https://community.sambanova.ai/t/privacy-data-use-in-developer-tier/899"
+      ],
+      "notes": "Only a marketing claim supports no-retention; privacy policy and staff forum reply do not address API prompt retention or training; trust.sambanova.ai did not render."
+    },
+    {
+      "slug": "cerebras",
+      "name": "Cerebras Inference",
+      "trains_on_api_data": "unknown",
+      "prompt_retention": "not stored (inputs/outputs not retained; prompt cache in memory only)",
+      "retention_days": 0,
+      "zero_retention_available": true,
+      "certifications": ["SOC 2 Type II", "GDPR DPA"],
+      "regions": null,
+      "sources": [
+        "https://www.cerebras.ai/privacy-policy",
+        "https://inference-docs.cerebras.ai/capabilities/prompt-caching",
+        "https://trust.cerebras.ai/"
+      ],
+      "notes": "Privacy policy: 'We do not retain inputs and outputs' for inference; logs deleted when no longer necessary; training not addressed; trust center lists GDPR compliance (not a DPA by name); docs data-privacy URL 404'd."
+    },
+    {
+      "slug": "hyperbolic",
+      "name": "Hyperbolic",
+      "trains_on_api_data": "no",
+      "prompt_retention": "not stored; discarded after inference",
+      "retention_days": 0,
+      "zero_retention_available": true,
+      "certifications": ["GDPR DPA"],
+      "regions": null,
+      "sources": [
+        "https://www.hyperbolic.ai/privacy/faq",
+        "https://www.hyperbolic.ai/docs/general/security-compliance"
+      ],
+      "notes": "SOC 2 Type II stated as in progress; explicitly not HIPAA-certified; DPAs on request and EU-processing residency option mentioned."
+    },
+    {
+      "slug": "parasail",
+      "name": "Parasail",
+      "trains_on_api_data": "no",
+      "prompt_retention": "serverless/dedicated: not stored or logged; batch: generally 30 days",
+      "retention_days": 0,
+      "zero_retention_available": true,
+      "certifications": [],
+      "regions": null,
+      "sources": [
+        "https://www.parasail.io/legal/privacy-policy",
+        "https://docs.parasail.io/parasail-docs/security-and-account-management/overview"
+      ],
+      "notes": "Training only with explicit customer agreement; trust.parasail.io redirected to a 404 so certifications unknown."
+    },
+    {
+      "slug": "cloudflare",
+      "name": "Cloudflare Workers AI",
+      "trains_on_api_data": "no",
+      "prompt_retention": "not stored unless customer uses a storage service (R2, KV, Vectorize, etc.)",
+      "retention_days": 0,
+      "zero_retention_available": null,
+      "certifications": [],
+      "regions": null,
+      "sources": [
+        "https://developers.cloudflare.com/workers-ai/platform/data-usage/",
+        "https://www.cloudflare.com/trust-hub/compliance-resources/"
+      ],
+      "notes": "Customer content not used for training without explicit consent; compliance page did not enumerate certifications in fetched text."
+    },
+    {
+      "slug": "amazon_bedrock",
+      "name": "Amazon Bedrock",
+      "trains_on_api_data": "no",
+      "prompt_retention": "not stored by default (ZDR model); some frontier models retain up to 30 days for abuse detection",
+      "retention_days": 0,
+      "zero_retention_available": true,
+      "certifications": [],
+      "regions": "per AWS Region (cross-region inference optional)",
+      "sources": [
+        "https://docs.aws.amazon.com/bedrock/latest/userguide/data-protection.html",
+        "https://docs.aws.amazon.com/bedrock/latest/userguide/data-retention.html",
+        "https://docs.aws.amazon.com/bedrock/latest/userguide/abuse-detection.html",
+        "https://aws.amazon.com/bedrock/security-compliance/"
+      ],
+      "notes": "Account/project retention modes (none/default/aws_review); certain OpenAI GPT-5.x/6 and Claude Fable models retain up to 30 days; security page cites 'ISO', 'SOC', 'HIPAA eligible', GDPR without exact certification names, so list left empty."
+    },
+    {
+      "slug": "google",
+      "name": "Google Vertex AI (open models / model garden)",
+      "trains_on_api_data": "no",
+      "prompt_retention": "flagged prompts may be logged up to 90 days for abuse review (GCP ToS customers); Gemini models cache in memory 24h",
+      "retention_days": 90,
+      "zero_retention_available": true,
+      "certifications": [],
+      "regions": "customer-selected region or multi-region",
+      "sources": [
+        "https://docs.cloud.google.com/vertex-ai/generative-ai/docs/vertex-ai-zero-data-retention",
+        "https://docs.cloud.google.com/vertex-ai/generative-ai/docs/learn/abuse-monitoring"
+      ],
+      "notes": "Training restriction applies to all managed models; abuse logging exemption available (Master Agreement customers exempt by default); 'Advanced AI' models log all traffic 30 days; page did not explicitly scope open/MaaS models, so 90-day figure is the general Generative AI abuse-logging cap."
+    },
+    {
+      "slug": "lambda",
+      "name": "Lambda Inference API",
+      "trains_on_api_data": "no",
+      "prompt_retention": "not stored; deleted when request completes (per Lambda staff forum posts)",
+      "retention_days": 0,
+      "zero_retention_available": null,
+      "certifications": ["SOC 2 Type II", "ISO 27001"],
+      "regions": null,
+      "sources": [
+        "https://deeptalk.lambda.ai/t/inference-api-privacy/4553",
+        "https://deeptalk.lambda.ai/t/sunsetting-chat-sunsetting-inference/4744/1",
+        "https://trust.lambda.ai/"
+      ],
+      "notes": "Lambda staff announced the Inference API was sunset on September 25 (2025), so this service may no longer be available; data statements come from staff forum posts, not formal docs."
+    },
+    {
+      "slug": "siliconflow",
+      "name": "SiliconFlow",
+      "trains_on_api_data": "unknown",
+      "prompt_retention": "homepage claims 'No data stored, ever'; privacy policy gives no API retention period",
+      "retention_days": 0,
+      "zero_retention_available": null,
+      "certifications": [],
+      "regions": null,
+      "sources": [
+        "https://www.siliconflow.com/",
+        "https://docs.siliconflow.com/en/legals/privacy-policy"
+      ],
+      "notes": "No-retention rests on a marketing claim; privacy policy (Singapore PDPA) is silent on training and retention specifics."
+    },
+    {
+      "slug": "modal",
+      "name": "Modal (serverless GPUs, customer-run code)",
+      "trains_on_api_data": "unknown",
+      "prompt_retention": "platform keeps function inputs/outputs up to 7 days; logs 1 day (Starter) / 30 days (Team) / configurable (Enterprise)",
+      "retention_days": 7,
+      "zero_retention_available": null,
+      "certifications": ["SOC 2 Type II", "HIPAA (BAA available)"],
+      "regions": null,
+      "sources": [
+        "https://modal.com/docs/guide/security"
+      ],
+      "notes": "Customer runs its own model code and controls what it stores; Modal says it will never access or use code, inputs/outputs or stored data without permission; BAA on Enterprise plan only."
+    },
+    {
+      "slug": "runpod",
+      "name": "RunPod Serverless (customer-run code)",
+      "trains_on_api_data": "unknown",
+      "prompt_retention": "job results kept 30 minutes (/run) or 1 minute (/runsync)",
+      "retention_days": 1,
+      "zero_retention_available": null,
+      "certifications": ["SOC 2 Type II", "ISO 27001", "HIPAA (BAA available)", "GDPR DPA"],
+      "regions": null,
+      "sources": [
+        "https://docs.runpod.io/serverless/overview",
+        "https://docs.runpod.io/serverless/endpoints/send-requests",
+        "https://www.runpod.io/enterprise"
+      ],
+      "notes": "Customer runs its own worker code and controls retention; retention_days rounded up from 30 minutes of platform result storage."
+    },
+    {
+      "slug": "openai",
+      "name": "OpenAI API",
+      "trains_on_api_data": "opt_in",
+      "prompt_retention": "abuse monitoring logs up to 30 days",
+      "retention_days": 30,
+      "zero_retention_available": true,
+      "certifications": ["SOC 2 Type II", "ISO 27001", "GDPR DPA"],
+      "regions": "US, EU, UK, Australia, Canada, Japan, India, Singapore, South Korea, UAE (data residency)",
+      "sources": [
+        "https://developers.openai.com/api/docs/guides/your-data",
+        "https://trust.openai.com/"
+      ],
+      "notes": "ZDR requires OpenAI approval and is endpoint-dependent; data residency endpoints carry a 10% uplift for newer models; enterprise-privacy page returned 403 so HIPAA BAA not confirmed."
+    },
+    {
+      "slug": "anthropic",
+      "name": "Anthropic API",
+      "trains_on_api_data": "no",
+      "prompt_retention": "inputs/outputs deleted within 30 days",
+      "retention_days": 30,
+      "zero_retention_available": true,
+      "certifications": ["SOC 2 Type II", "SOC 2 Type I", "ISO 27001", "HIPAA (BAA available)"],
+      "regions": null,
+      "sources": [
+        "https://privacy.claude.com/en/articles/7996866-how-long-do-you-store-my-organization-s-data",
+        "https://privacy.claude.com/en/articles/7996868-is-my-data-used-for-model-training",
+        "https://privacy.claude.com/en/articles/10015870-do-you-have-a-soc-2-or-hipaa-certifications",
+        "https://trust.anthropic.com/"
+      ],
+      "notes": "Not trained on by default unless customer opts in (e.g. feedback); ZDR by agreement; trust portal did not render."
+    },
+    {
+      "slug": "google_gemini",
+      "name": "Google Gemini API (AI Studio, paid tier)",
+      "trains_on_api_data": "no",
+      "prompt_retention": "logged for a limited period for abuse detection (duration not stated); implicit in-memory cache 24h",
+      "retention_days": null,
+      "zero_retention_available": true,
+      "certifications": [],
+      "regions": null,
+      "sources": [
+        "https://ai.google.dev/gemini-api/terms",
+        "https://ai.google.dev/gemini-api/docs/zdr"
+      ],
+      "notes": "ZDR requires avoiding store=true, Live session resumption, Search/Maps grounding (30-day retention, no opt-out), File API storage and explicit caching."
+    },
+    {
+      "slug": "azure_openai",
+      "name": "Azure OpenAI / Azure AI Foundry",
+      "trains_on_api_data": "no",
+      "prompt_retention": "flagged prompts/completions may be stored for human abuse review; duration not stated",
+      "retention_days": null,
+      "zero_retention_available": true,
+      "certifications": [],
+      "regions": "customer-selected Azure geography (Global/DataZone deployments may process elsewhere)",
+      "sources": [
+        "https://learn.microsoft.com/en-us/azure/ai-foundry/responsible-ai/openai/data-privacy",
+        "https://learn.microsoft.com/en-us/azure/ai-foundry/openai/concepts/abuse-monitoring"
+      ],
+      "notes": "Approved customers can apply for modified abuse monitoring (no storage/human review); prompts not available to OpenAI; current docs do not state a retention period for the abuse data store."
+    }
+  ]
+}

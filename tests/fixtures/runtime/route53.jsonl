@@ -1,0 +1,4 @@
+{"version":"1.100000","account_id":"111122223333","region":"us-east-1","vpc_id":"vpc-0a1b2c3d","query_timestamp":"2026-09-30T10:01:02Z","query_name":"api.openai.com.","query_type":"A","query_class":"IN","rcode":"NOERROR","answers":[],"srcaddr":"10.0.1.12","srcport":"53412","transport":"UDP","srcids":{"instance":"i-0abc12345def67890"}}
+{"version":"1.100000","account_id":"111122223333","region":"us-east-1","vpc_id":"vpc-0a1b2c3d","query_timestamp":"2026-09-30T10:01:05Z","query_name":"bedrock-runtime.us-east-1.amazonaws.com.","query_type":"A","query_class":"IN","rcode":"NOERROR","answers":[],"srcaddr":"10.0.2.40","srcport":"40011","transport":"UDP","srcids":{}}
+{"version":"1.100000","query_timestamp":"2026-09-30T10:01:06Z","query_name":"s3.amazonaws.com.","srcaddr":"10.0.2.40","srcids":{}}
+{"version":"1.1", "query_name": 

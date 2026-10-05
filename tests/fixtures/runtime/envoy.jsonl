@@ -1,0 +1,3 @@
+{"start_time":"2026-09-30T10:02:00.000Z","method":"POST","path":"/v1/chat/completions","protocol":"HTTP/2","response_code":200,"authority":"api.openai.com","upstream_host":"162.159.140.245:443","upstream_cluster":"outbound|443||api.openai.com","downstream_remote_address":"10.244.3.9:51234","source_workload":"recommender-6f9c8d7b4d-qk2lp"}
+{"start_time":"2026-09-30T10:02:01.000Z","method":"POST","authority":"orders.internal","upstream_host":"10.0.0.5:80","downstream_remote_address":"10.244.3.9:51235","source_workload":"recommender-6f9c8d7b4d-qk2lp"}
+{"start_time":"2026-09-30T10:02:02.000Z","requested_server_name":"eastus-prod.openai.azure.com","downstream_remote_address":"10.244.7.7:40000"}

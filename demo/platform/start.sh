@@ -1,0 +1,63 @@
+#!/bin/sh
+# Orbis platform demo: Stages 1-4 end to end on a fixture repo, with live prices.
+#
+#   demo/platform/start.sh chatbot   port 8008: a chat app; egress logs, a cost allocation, a 30-day usage export
+#   demo/platform/start.sh agent     port 8009: a tool-calling agent + structured extraction + embeddings (usage detection)
+#
+# State (database, object store, a local credential key) lives in orbis-data/demo-<name>/, which git ignores.
+# The first run loads live prices (network) and runs every stage; later runs just restart the server.
+# Delete orbis-data/demo-<name>/ to start over. Stop: pkill -f orbis.serve
+set -e
+NAME="${1:-chatbot}"
+HERE="$(cd "$(dirname "$0")" && pwd)"; R="$(cd "$HERE/../.." && pwd)"; cd "$R"
+case "$NAME" in
+  chatbot) PORT=8008; SERVICE=chatbot; REPO="$R/tests/fixtures/detect/py-openai-chatbot/repo"
+           EVIDENCE="--evidence egress_logs=$HERE/chatbot/egress.jsonl --evidence cost_allocation=$HERE/chatbot/allocation.json" ;;
+  agent)   PORT=8009; SERVICE=support-agent; REPO="$HERE/agent/repo"; EVIDENCE="" ;;
+  *) echo "usage: $0 chatbot|agent"; exit 2 ;;
+esac
+IN="$HERE/$NAME"; D="$R/orbis-data/demo-$NAME"; mkdir -p "$D"
+export PATH="$R/.venv/bin:$PATH" ORBIS_DATABASE_URL="sqlite:///$D/orbis.db" ORBIS_OBJECT_STORE="$D/objects"
+cat > "$D/config.yaml" <<EOF
+output: $D/out
+connectors:
+  aws: {enabled: false}
+  terraform: {enabled: false}
+  github: {enabled: false}
+  twin:
+    enabled: true
+    root: $REPO
+EOF
+# a local key that encrypts stored credentials (an OpenRouter key for quality checks); made once, kept beside the data
+[ -f "$D/credential.key" ] || python -c "import base64,os;print(base64.urlsafe_b64encode(os.urandom(32)).decode())" > "$D/credential.key"
+chmod 600 "$D/credential.key"; export ORBIS_CREDENTIAL_KEYS="$(cat "$D/credential.key")"
+pkill -f "orbis.serve --config $D/config.yaml" 2>/dev/null || true
+i=0; while pgrep -f "orbis.serve --config $D/config.yaml" > /dev/null; do  # the old server must be gone, not just quiet
+  i=$((i+1)); [ $i -gt 30 ] && { echo "the old server won't stop"; exit 1; }; sleep 1; done
+if curl -s -o /dev/null --max-time 1 "http://127.0.0.1:$PORT/"; then echo "port $PORT is held by something else; stop it first"; exit 1; fi
+# shellcheck disable=SC2086  # EVIDENCE is a list of flags
+nohup python -m orbis.serve --config "$D/config.yaml" --name "$SERVICE" --port "$PORT" $EVIDENCE > "$D/serve.log" 2>&1 &
+SERVER=$!; B="http://127.0.0.1:$PORT"
+i=0; until curl -sf -o /dev/null "$B/api/me"; do
+  i=$((i+1)); kill -0 $SERVER 2>/dev/null || { echo "the server exited; see $D/serve.log"; exit 1; }
+  [ $i -gt 120 ] && { echo "server didn't start; see $D/serve.log"; exit 1; }; sleep 1; done
+P=$(curl -s "$B/api/projects" | python -c "import sys,json;print(json.load(sys.stdin)['projects'][0]['id'])")
+status() { curl -s "$B/api/projects/$P" | python -c "import sys,json;print({s['stage']:s['status'] for s in json.load(sys.stdin)['rail']}['$1'])"; }
+if [ "$(status locked)" != "complete" ]; then
+  echo "first run: loading live prices and running stages 2-4 ..."
+  python -m orbis.platform.pricing refresh > /dev/null
+  echo "  prices loaded"
+  curl -s -X PUT "$B/api/projects/$P/evidence/usage_export?name=usage.csv" --data-binary @"$IN/usage.csv" > /dev/null
+  run() {
+    body='{}'; [ -n "$2" ] && body="$2"
+    out=$(curl -s -w ' HTTP%{http_code}' -X POST "$B/api/projects/$P/stages/$1/runs" -H 'content-type: application/json' -d "$body")
+    case "$out" in *HTTP202) ;; *) echo "  $1 refused: $out"; exit 1;; esac
+    i=0; until [ "$(status "$1")" = "complete" ] || [ "$(status "$1")" = "failed" ]; do
+      i=$((i+1)); [ $i -gt 300 ] && { echo "  $1 timed out"; exit 1; }; sleep 1; done
+    echo "  $1: $(status "$1")"
+  }
+  run profiled; run roi_assessed; run shortlisted
+  C=$(curl -s "$B/api/projects/$P/shortlist" | python -c "import sys,json;g=json.load(sys.stdin)['shortlist']['groups'][0];print(next(c['id'] for c in g['candidates'] if c['kind']!='frontier_api'))")
+  run locked "{\"params\":{\"candidate_id\":\"$C\"}}"
+fi
+echo "Orbis ($NAME) is up: $B   phases: $B/#view=phases   stop: pkill -f orbis.serve"

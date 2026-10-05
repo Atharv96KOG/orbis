@@ -29,7 +29,16 @@ Discovered); until a stage has one, its job fails and says so.
 
 A stage can also register a preparer, which runs as a run is created. It can
 refuse (StageNotReady: no repository connected, say) or supply inputs, such as
-the exact commit to scan, so they're fixed with the run.
+the exact commit to scan or the evidence and price snapshots to read, so
+they're fixed with the run. A run's params are what a person chose for it (the
+shortlist candidate to lock, the reason for overriding a gate); the preparer
+checks them.
+
+A stage can also register a gate: a condition on an upstream stage's result,
+beyond its merely being current. Shortlisted's is ROI-assessed's verdict, so
+nobody sees hardware options until the traffic says hardware is worth
+discussing. A gate names the param that overrides it (with a reason, which
+the run records), or none.
 """
 from __future__ import annotations
 
@@ -65,15 +74,32 @@ class StageNotReady(Exception):
     """The stage can't start now; the message says why."""
 
 
-# (session, project, commit_sha given or None) -> (commit_sha to record, extra snapshot ids)
-Preparer = Callable[[Session, Project, "str | None"], "tuple[str | None, list[str]]"]
+# (session, project, commit_sha given or None, params) -> (commit_sha to record, extra snapshot ids)
+Preparer = Callable[[Session, Project, "str | None", dict], "tuple[str | None, list[str]]"]
 PREPARERS: dict[Stage, Preparer] = {}
+
+
+@dataclass(frozen=True)
+class Gate:
+    check: Callable[[Session, uuid.UUID], str | None]  # why the stage can't start, or None
+    override: str | None = None  # the param whose (non-empty) value overrides it, if it can be overridden
+
+
+GATES: dict[Stage, Gate] = {}
 
 
 def preparer(stage: Stage) -> Callable[[Preparer], Preparer]:
     """Register the function that checks and completes a new run's inputs for `stage`."""
     def register(fn: Preparer) -> Preparer:
         PREPARERS[stage] = fn
+        return fn
+    return register
+
+
+def gate(stage: Stage, *, override: str | None = None) -> Callable[[Callable], Callable]:
+    """Register a condition `stage` needs beyond its upstream stages being current."""
+    def register(fn: Callable[[Session, uuid.UUID], str | None]) -> Callable:
+        GATES[stage] = Gate(fn, override)
         return fn
     return register
 
@@ -97,25 +123,52 @@ def current_run(session: Session, project_id: uuid.UUID, stage: Stage) -> StageR
     ).first()
 
 
+def shown_run(session: Session, project_id: uuid.UUID, stage: Stage) -> StageRun | None:
+    """The run whose results a stage's view shows: the current one, else the latest success even if it's stale
+    (shown with a warning, rather than hiding the results until someone re-runs it)."""
+    return current_run(session, project_id, stage) or session.scalars(
+        select(StageRun).where(StageRun.project_id == project_id, StageRun.stage == stage,
+                               StageRun.status == RunStatus.SUCCEEDED)
+        .order_by(StageRun.finished_at.desc(), StageRun.created_at.desc()).limit(1)).first()
+
+
+def stale_note(run: StageRun | None) -> dict | None:
+    """{"stale": bool, "reason"} for a view built from `run`."""
+    return None if run is None else {"stale": run.stale_at is not None, "reason": run.stale_reason}
+
+
 def active_run(session: Session, project_id: uuid.UUID, stage: Stage) -> StageRun | None:
     return session.scalars(select(StageRun).where(
         StageRun.project_id == project_id, StageRun.stage == stage, StageRun.status.in_(ACTIVE))).first()
 
 
-def blocker(session: Session, project_id: uuid.UUID, stage: Stage) -> str | None:
+def blocker(session: Session, project_id: uuid.UUID, stage: Stage, params: dict | None = None) -> str | None:
     """Why `stage` can't start now, or None if it can."""
     if active_run(session, project_id, stage):
         return f"{LABELS[stage]} is already queued or running"
     for before in upstream(stage):
         if current_run(session, project_id, before) is None:
             return f"{LABELS[stage]} needs a current {LABELS[before]} run first"
-    return None
+    return gate_blocker(session, project_id, stage, params)
+
+
+def gate_blocker(session: Session, project_id: uuid.UUID, stage: Stage, params: dict | None = None) -> str | None:
+    """Why `stage`'s gate is closed, or None: it's open, or `params` override it."""
+    g = GATES.get(stage)
+    if g is None:
+        return None
+    reason = g.check(session, project_id)
+    if reason is None:
+        return None
+    if g.override and str((params or {}).get(g.override) or "").strip():
+        return None
+    return reason + (f" (to go ahead anyway, start it with a {g.override})" if g.override else "")
 
 
 # --- transitions --------------------------------------------------------------------
 
 def start_run(session: Session, project: Project, stage: Stage | str, *, commit_sha: str | None = None,
-              snapshot_ids: Iterable[str] = (), created_by: uuid.UUID | None = None,
+              snapshot_ids: Iterable[str] = (), params: dict | None = None, created_by: uuid.UUID | None = None,
               inline: bool = False) -> StageRun:
     """Record a new run of `stage` with its inputs, and enqueue the job that runs it.
 
@@ -126,12 +179,13 @@ def start_run(session: Session, project: Project, stage: Stage | str, *, commit_
     rolled back.
     """
     stage = Stage(stage)
-    reason = blocker(session, project.id, stage)
+    params = dict(params or {})
+    reason = blocker(session, project.id, stage, params)
     if reason:
         raise StageNotReady(reason)
     snapshot_ids = list(snapshot_ids)
     if stage in PREPARERS and not inline:
-        commit_sha, extra = PREPARERS[stage](session, project, commit_sha)
+        commit_sha, extra = PREPARERS[stage](session, project, commit_sha, params)
         snapshot_ids += extra
     upstream_runs = {before: current_run(session, project.id, before) for before in upstream(stage)}
     predecessor = upstream_runs[upstream(stage)[-1]] if upstream(stage) else None
@@ -152,7 +206,7 @@ def start_run(session: Session, project: Project, stage: Stage | str, *, commit_
     run = StageRun(
         id=uuid.uuid4(), project_id=project.id, stage=stage, status=RunStatus.QUEUED, commit_sha=commit_sha,
         upstream_run_ids={before.value: str(r.id) for before, r in upstream_runs.items()},
-        snapshot_ids=snapshots, code_version=code_version(), created_by=created_by,
+        snapshot_ids=snapshots, params=params, code_version=code_version(), created_by=created_by,
     )
     session.add(run)
     try:
@@ -220,11 +274,12 @@ def refresh_project_stage(session: Session, project_id: uuid.UUID) -> None:
 class StageView:
     stage: Stage
     label: str
-    status: str  # complete | queued | running | stale | failed | ready | blocked
-    can_start: bool
-    reason: str | None  # why it can't start
+    status: str  # complete | queued | running | stale | failed | ready | gated | blocked
+    can_start: bool  # a gated stage can start if its gate can be overridden (with that param)
+    reason: str | None  # why it can't start (or, gated, why it shouldn't)
     current_run: StageRun | None
     latest_run: StageRun | None
+    override: str | None = None  # gated: the param that overrides the gate
 
 
 def rail(session: Session, project: Project) -> list[StageView]:
@@ -244,6 +299,7 @@ def rail(session: Session, project: Project) -> list[StageView]:
         active = next((r for r in stage_runs if r.status in ACTIVE), None)
         latest = stage_runs[0] if stage_runs else None
         missing = next((before for before in upstream(stage) if current[before] is None), None)
+        gated = None if active or missing else _gate_reason(session, project.id, stage)
         if active:
             status = active.status.value
         elif current[stage]:
@@ -253,11 +309,18 @@ def rail(session: Session, project: Project) -> list[StageView]:
         elif latest and latest.status == RunStatus.FAILED:
             status = "failed"
         else:
-            status = "blocked" if missing else "ready"
+            status = "blocked" if missing else "gated" if gated else "ready"
         reason = (f"{LABELS[stage]} is {active.status.value}" if active else
-                  f"Needs a current {LABELS[missing]} run" if missing else None)
-        views.append(StageView(stage, LABELS[stage], status, not active and not missing, reason, current[stage], latest))
+                  f"Needs a current {LABELS[missing]} run" if missing else gated)
+        can_start = not active and not missing and (gated is None or GATES[stage].override is not None)
+        views.append(StageView(stage, LABELS[stage], status, can_start, reason, current[stage], latest,
+                               GATES[stage].override if gated else None))
     return views
+
+
+def _gate_reason(session: Session, project_id: uuid.UUID, stage: Stage) -> str | None:
+    g = GATES.get(stage)
+    return g.check(session, project_id) if g else None
 
 
 # --- running a stage ------------------------------------------------------------------

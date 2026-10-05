@@ -1,0 +1,202 @@
+{
+ "name": "serverless_gpus",
+ "kind": "gpu_offers",
+ "retrieved_at": "2026-10-04T00:00:00+00:00",
+ "note": "Dated seed: serverless per-second GPU prices read from the providers' pricing pages on 2026-10-04. No public API publishes these; refresh by re-reading the pages.",
+ "sources": [
+  "https://modal.com/pricing",
+  "https://www.runpod.io/pricing"
+ ],
+ "records": [
+  {
+   "provider": "modal",
+   "vendor_kind": "serverless",
+   "acquisition": "serverless",
+   "gpu": "B300-288GB",
+   "gpus_per_instance": 1,
+   "instance_type": "modal-B300-288GB",
+   "usd_per_gpu_hour": 7.0992,
+   "notes": "Modal GPU price $0.001972/sec, billed per second while a container runs (https://modal.com/pricing, read 2026-10-04)"
+  },
+  {
+   "provider": "modal",
+   "vendor_kind": "serverless",
+   "acquisition": "serverless",
+   "gpu": "B200-180GB",
+   "gpus_per_instance": 1,
+   "instance_type": "modal-B200-180GB",
+   "usd_per_gpu_hour": 6.2496,
+   "notes": "Modal GPU price $0.001736/sec, billed per second while a container runs (https://modal.com/pricing, read 2026-10-04)"
+  },
+  {
+   "provider": "modal",
+   "vendor_kind": "serverless",
+   "acquisition": "serverless",
+   "gpu": "H200-141GB",
+   "gpus_per_instance": 1,
+   "instance_type": "modal-H200-141GB",
+   "usd_per_gpu_hour": 4.5396,
+   "notes": "Modal GPU price $0.001261/sec, billed per second while a container runs (https://modal.com/pricing, read 2026-10-04)"
+  },
+  {
+   "provider": "modal",
+   "vendor_kind": "serverless",
+   "acquisition": "serverless",
+   "gpu": "H100-SXM-80GB",
+   "gpus_per_instance": 1,
+   "instance_type": "modal-H100-SXM-80GB",
+   "usd_per_gpu_hour": 3.9492,
+   "notes": "Modal GPU price $0.001097/sec, billed per second while a container runs (https://modal.com/pricing, read 2026-10-04)"
+  },
+  {
+   "provider": "modal",
+   "vendor_kind": "serverless",
+   "acquisition": "serverless",
+   "gpu": "RTXPro6000-96GB",
+   "gpus_per_instance": 1,
+   "instance_type": "modal-RTXPro6000-96GB",
+   "usd_per_gpu_hour": 3.0312,
+   "notes": "Modal GPU price $0.000842/sec, billed per second while a container runs (https://modal.com/pricing, read 2026-10-04)"
+  },
+  {
+   "provider": "modal",
+   "vendor_kind": "serverless",
+   "acquisition": "serverless",
+   "gpu": "A100-80GB",
+   "gpus_per_instance": 1,
+   "instance_type": "modal-A100-80GB",
+   "usd_per_gpu_hour": 2.4984,
+   "notes": "Modal GPU price $0.000694/sec, billed per second while a container runs (https://modal.com/pricing, read 2026-10-04)"
+  },
+  {
+   "provider": "modal",
+   "vendor_kind": "serverless",
+   "acquisition": "serverless",
+   "gpu": "A100-40GB",
+   "gpus_per_instance": 1,
+   "instance_type": "modal-A100-40GB",
+   "usd_per_gpu_hour": 2.0988,
+   "notes": "Modal GPU price $0.000583/sec, billed per second while a container runs (https://modal.com/pricing, read 2026-10-04)"
+  },
+  {
+   "provider": "modal",
+   "vendor_kind": "serverless",
+   "acquisition": "serverless",
+   "gpu": "L40S-48GB",
+   "gpus_per_instance": 1,
+   "instance_type": "modal-L40S-48GB",
+   "usd_per_gpu_hour": 1.9512,
+   "notes": "Modal GPU price $0.000542/sec, billed per second while a container runs (https://modal.com/pricing, read 2026-10-04)"
+  },
+  {
+   "provider": "modal",
+   "vendor_kind": "serverless",
+   "acquisition": "serverless",
+   "gpu": "A10G-24GB",
+   "gpus_per_instance": 1,
+   "instance_type": "modal-A10G-24GB",
+   "usd_per_gpu_hour": 1.1016,
+   "notes": "Modal GPU price $0.000306/sec, billed per second while a container runs (https://modal.com/pricing, read 2026-10-04); Modal lists 'A10': assumed equivalent to A10G"
+  },
+  {
+   "provider": "modal",
+   "vendor_kind": "serverless",
+   "acquisition": "serverless",
+   "gpu": "L4-24GB",
+   "gpus_per_instance": 1,
+   "instance_type": "modal-L4-24GB",
+   "usd_per_gpu_hour": 0.7992,
+   "notes": "Modal GPU price $0.000222/sec, billed per second while a container runs (https://modal.com/pricing, read 2026-10-04)"
+  },
+  {
+   "provider": "runpod",
+   "vendor_kind": "serverless",
+   "acquisition": "serverless",
+   "gpu": "B300-288GB",
+   "gpus_per_instance": 1,
+   "instance_type": "runpod-serverless-flex-B300-288GB",
+   "usd_per_gpu_hour": 9.98,
+   "notes": "RunPod Serverless flex worker $9.98/hr, billed per second (https://www.runpod.io/pricing, read 2026-10-04)"
+  },
+  {
+   "provider": "runpod",
+   "vendor_kind": "serverless",
+   "acquisition": "serverless",
+   "gpu": "B200-180GB",
+   "gpus_per_instance": 1,
+   "instance_type": "runpod-serverless-flex-B200-180GB",
+   "usd_per_gpu_hour": 8.64,
+   "notes": "RunPod Serverless flex worker $8.64/hr, billed per second (https://www.runpod.io/pricing, read 2026-10-04)"
+  },
+  {
+   "provider": "runpod",
+   "vendor_kind": "serverless",
+   "acquisition": "serverless",
+   "gpu": "H200-141GB",
+   "gpus_per_instance": 1,
+   "instance_type": "runpod-serverless-flex-H200-141GB",
+   "usd_per_gpu_hour": 5.93,
+   "notes": "RunPod Serverless flex worker $5.93/hr, billed per second (https://www.runpod.io/pricing, read 2026-10-04)"
+  },
+  {
+   "provider": "runpod",
+   "vendor_kind": "serverless",
+   "acquisition": "serverless",
+   "gpu": "RTXPro6000-96GB",
+   "gpus_per_instance": 1,
+   "instance_type": "runpod-serverless-flex-RTXPro6000-96GB",
+   "usd_per_gpu_hour": 3.49,
+   "notes": "RunPod Serverless flex worker $3.49/hr, billed per second (https://www.runpod.io/pricing, read 2026-10-04)"
+  },
+  {
+   "provider": "runpod",
+   "vendor_kind": "serverless",
+   "acquisition": "serverless",
+   "gpu": "H100-SXM-80GB",
+   "gpus_per_instance": 1,
+   "instance_type": "runpod-serverless-flex-H100-SXM-80GB",
+   "usd_per_gpu_hour": 4.79,
+   "notes": "RunPod Serverless flex worker $4.79/hr, billed per second (https://www.runpod.io/pricing, read 2026-10-04)"
+  },
+  {
+   "provider": "runpod",
+   "vendor_kind": "serverless",
+   "acquisition": "serverless",
+   "gpu": "A100-80GB",
+   "gpus_per_instance": 1,
+   "instance_type": "runpod-serverless-flex-A100-80GB",
+   "usd_per_gpu_hour": 2.72,
+   "notes": "RunPod Serverless flex worker $2.72/hr, billed per second (https://www.runpod.io/pricing, read 2026-10-04)"
+  },
+  {
+   "provider": "runpod",
+   "vendor_kind": "serverless",
+   "acquisition": "serverless",
+   "gpu": "L40S-48GB",
+   "gpus_per_instance": 1,
+   "instance_type": "runpod-serverless-flex-L40S-48GB",
+   "usd_per_gpu_hour": 1.75,
+   "notes": "RunPod Serverless flex worker $1.75/hr, billed per second (https://www.runpod.io/pricing, read 2026-10-04); RunPod's tier groups L40, L40S and RTX 6000 Ada"
+  },
+  {
+   "provider": "runpod",
+   "vendor_kind": "serverless",
+   "acquisition": "serverless",
+   "gpu": "A6000-48GB",
+   "gpus_per_instance": 1,
+   "instance_type": "runpod-serverless-flex-A6000-48GB",
+   "usd_per_gpu_hour": 1.22,
+   "notes": "RunPod Serverless flex worker $1.22/hr, billed per second (https://www.runpod.io/pricing, read 2026-10-04); RunPod's tier groups A6000 and A40"
+  },
+  {
+   "provider": "runpod",
+   "vendor_kind": "serverless",
+   "acquisition": "serverless",
+   "gpu": "L4-24GB",
+   "gpus_per_instance": 1,
+   "instance_type": "runpod-serverless-flex-L4-24GB",
+   "usd_per_gpu_hour": 0.69,
+   "notes": "RunPod Serverless flex worker $0.69/hr, billed per second (https://www.runpod.io/pricing, read 2026-10-04)"
+  }
+ ]
+}
