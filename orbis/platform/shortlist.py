@@ -119,14 +119,16 @@ def build_shortlist(inputs: "roi.EconomicInputs", now: datetime) -> dict[str, An
         w = from_routes(f"{cls}-class traffic ({len(routes)} route{'s' if len(routes) > 1 else ''})", routes)
         lead = max(routes, key=lambda r: r.requests_per_month.amount if r.requests_per_month else 0)
         price, note = price_for(inputs.reconciled, lead.provider, lead.model)
+        # staying on the API: every route at its own model's price, the same numbers ROI-assessed shows
+        route_prices = [price_for(inputs.reconciled, r.provider, r.model)[0] for r in w.routes]
         out = economics.build(w, lead.model, price, inputs.offers, inputs.endpoints, inputs.assumptions, now,
-                              sigmas=inputs.sigmas)
+                              sigmas=inputs.sigmas, route_prices=route_prices)
         out["routes"] = [{"provider": r.provider, "model": r.model, "service": r.service, "tier": r.tier.value}
                          for r in routes]
         out["price_note"] = note
         if len(routes) > 1:
-            out["notes"].append(f"stay-on-API is priced at {lead.model}'s rate for the pooled volume; "
-                                "per-route spend is in ROI-assessed")
+            out["notes"].append("staying on the API is each route at its own model's price, as in ROI-assessed; "
+                                f"the alternatives are matched to {lead.model}, the busiest")
         groups.append(out)
     unsized = [roi.route_name(r) for r in roi.frontier_routes(inputs.routes) if not r.has_volume]
     notes = list(inputs.notes)

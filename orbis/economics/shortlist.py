@@ -60,7 +60,9 @@ from orbis.economics.tco import (
     CostSamples,
     Draws,
     api_bill,
+    api_bill_by_route,
     api_cost,
+    api_cost_by_route,
     draws,
     endpoint_bill,
     endpoint_cost,
@@ -68,7 +70,7 @@ from orbis.economics.tco import (
     self_host_bill,
     self_host_cost,
 )
-from orbis.economics.workload import Workload
+from orbis.economics.workload import Workload, from_routes
 
 HYPERSCALERS = {"aws": "AWS", "amazon bedrock": "AWS", "azure": "Azure", "azure ai foundry": "Azure",
                 "gcp": "Google Cloud", "google vertex": "Google Cloud", "google": "Google Cloud"}
@@ -177,12 +179,15 @@ def _self_host_candidate(w: Workload, model: str, provider: str, mode: str, pool
 
 def build(w: Workload, frontier_model: str | None, price: ReconciledPrice | None, offers: list[GpuOffer],
           endpoints: list[EndpointOffer], a: Assumptions, now: datetime, *, samples: int | None = None,
-          sigmas: dict | None = None) -> dict[str, Any]:
-    """The shortlist for one workload: {workload, capability_class, candidates: [...], considered, notes}."""
+          sigmas: dict | None = None, route_prices: list[ReconciledPrice | None] | None = None) -> dict[str, Any]:
+    """The shortlist for one workload: {workload, capability_class, candidates: [...], considered, notes}.
+    `route_prices`, one per route of `w`, prices staying on the API route by route (pooled routes on different
+    models); without it the whole workload is priced at `price`."""
     usage = usage_rules.plan(r.usage for r in w.routes)  # how it's used: requirements, benchmarks, serving
     a = usage_rules.apply(usage, a)
     if usage.batch:
         price = usage_rules.batch_priced(price)
+        route_prices = [usage_rules.batch_priced(p) for p in route_prices] if route_prices else None
     capabilities = a.quality_capabilities or usage.focus
     d = draws(a, samples) if samples else draws(a)
     cls, models, why = candidates_for(frontier_model, min_context=int(w.input_tokens.p95 + w.output_tokens.p95))
@@ -196,17 +201,22 @@ def build(w: Workload, frontier_model: str | None, price: ReconciledPrice | None
     models = models[:MODELS_PER_CLASS]   # self-hosted: the leading few, each one allocated across every provider
     pool: list[Candidate] = []
 
-    api = api_cost(w, price, d)
+    by_route = len(w.routes) > 1 and route_prices is not None and len(route_prices) == len(w.routes)
+    parts = [(r.model, from_routes(r.model, [r]), p) for r, p in zip(w.routes, route_prices, strict=True)] \
+        if by_route else []
+    api = api_cost_by_route(parts, d) if by_route else api_cost(w, price, d)
     stay_prices = []
-    if price and price.chosen:
-        c = price.chosen
-        for what, amount in (("input", c.input_usd_per_mtok), ("output", c.output_usd_per_mtok)):
-            stay_prices.append(_price_row(f"{c.model} {what}", amount, "USD/Mtok", c.source, c.snapshot_id,
-                                          c.retrieved_at.isoformat(), now, a.max_price_age_days))
-    stay = Candidate("frontier_api", frontier_model or "unresolved", "current", "api", api, prices=stay_prices,
+    for p in ([p for _, _, p in parts] if by_route else [price]):
+        if p and p.chosen:
+            c = p.chosen
+            for what, amount in (("input", c.input_usd_per_mtok), ("output", c.output_usd_per_mtok)):
+                stay_prices.append(_price_row(f"{c.model} {what}", amount, "USD/Mtok", c.source, c.snapshot_id,
+                                              c.retrieved_at.isoformat(), now, a.max_price_age_days))
+    models_today = " + ".join(dict.fromkeys(r.model for r in w.routes)) if by_route else frontier_model
+    stay = Candidate("frontier_api", models_today or "unresolved", "current", "api", api, prices=stay_prices,
                      latency=None, quality="the model you run today",
                      notes=["the baseline: no migration, no quality risk"], stale=any(r["stale"] for r in stay_prices),
-                     bill=api_bill(w, price),
+                     bill=api_bill_by_route(parts) if by_route else api_bill(w, price),
                      data_policy=data_policy.assess("frontier_api", price.provider if price else "unknown", a))
     usable = [e for e in endpoints if e.model in class_models
               and usage_rules.allows_endpoint(usage, e, MODELS[e.model]) is not False]
