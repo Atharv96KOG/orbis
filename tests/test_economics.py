@@ -495,3 +495,16 @@ def test_neocloud_price_volatility_is_not_applied_to_hyperscaler_list_prices():
     neo = offer("neo", "H100-SXM-80GB", 2.5)
     assert measured_sigma(aws, measured) is None and price_sigma(aws, measured) < 0.35
     assert measured_sigma(neo, measured) == 0.35
+
+
+def test_pooled_routes_on_different_models_stay_on_the_api_at_each_models_own_price():
+    r41, r4o = route(requests_per_month=3e6, model="gpt-4.1"), route(requests_per_month=1e6, model="gpt-4o")
+    p41, p4o = list_price("gpt-4.1", 2.0, 8.0, 0.5), list_price("gpt-4o", 2.5, 10.0, 1.25)
+    w = from_routes("frontier", [r41, r4o])
+    out = shortlist.build(w, "gpt-4.1", p41, OFFERS, ENDPOINTS, A, NOW, samples=100, route_prices=[p41, p4o])
+    stay = out["candidates"][0]
+    each = sum(float(np.median(api_cost(from_routes("x", [r]), p, draws(A, 100)).total))
+               for r, p in ((r41, p41), (r4o, p4o)))
+    assert stay["cost_usd_per_month"]["total"]["p50"] == pytest.approx(each)
+    assert stay["bill"]["typical_usd_per_month"] == pytest.approx(each, rel=1e-3)
+    assert stay["model"] == "gpt-4.1 + gpt-4o" and any(x["label"].startswith("gpt-4o:") for x in stay["bill"]["lines"])

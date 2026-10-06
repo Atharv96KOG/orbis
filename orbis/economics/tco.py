@@ -293,6 +293,26 @@ def api_bill(w: Workload, price: ReconciledPrice | None) -> dict | None:
     return _bill(lines, f"monthly tokens at the {price.status.value} price from {p.source}")
 
 
+def api_cost_by_route(parts: list[tuple[str, Workload, ReconciledPrice | None]], d: Draws) -> CostSamples:
+    """Staying on the API for routes on different models: each route at its own model's price (or its measured
+    spend), summed. Pricing them all at one model's rate would misstate today's bill."""
+    costs = [(model, api_cost(w, price, d)) for model, w, price in parts]
+    total = sum((c.total for _, c in costs), _zeros(d))
+    basis = [f"{model}: {c.basis[0]}" for model, c in costs if c.basis]
+    return CostSamples(total, total, _zeros(d), _zeros(d), _zeros(d), np.full(d.n, np.nan), basis)
+
+
+def api_bill_by_route(parts: list[tuple[str, Workload, ReconciledPrice | None]]) -> dict | None:
+    """api_bill per route, its lines labeled by model; None if any route can't be itemized."""
+    lines = []
+    for model, w, price in parts:
+        bill = api_bill(w, price)
+        if bill is None:
+            return None
+        lines += [x | {"label": f"{model}: {x['label'][0].lower()}{x['label'][1:]}"} for x in bill["lines"]]
+    return _bill(lines, "each route's monthly tokens at its own model's price")
+
+
 def endpoint_bill(w: Workload, offer: EndpointOffer, a: Assumptions) -> dict | None:
     if not w.has_volume or w.input_tokens_per_month is None or w.output_tokens_per_month is None:
         return None
