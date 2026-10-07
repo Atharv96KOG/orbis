@@ -38,6 +38,14 @@ class OpenModel:
                                        # reads this; orbis.catalog.open_models.candidates_for always offers such a
                                        # model (labeled unrated if it has no quality data) so Stage 6 has something
                                        # real to exercise end to end.
+    llmservingsim_profile: dict | None = None  # {"id": its exact HF id in LLMServingSim's own bundled profile
+                                       # library, "gpu": the GPU folder name it's profiled under (e.g. "RTXPRO6000"),
+                                       # "precision": the one precision folder that exists for it there}: real facts
+                                       # read off github.com/casys-kaist/LLMServingSim's own profiler/perf/ tree, set
+                                       # only for a model it ships a real measured profile for -- notably the MoE
+                                       # architectures Vidur can't simulate at all. No execution engine reads this
+                                       # yet (unlike vidur_profile): it's the shortlist-time carve-out only, until a
+                                       # real orbis.platform.simulation path for LLMServingSim exists.
 
     @property
     def tool_calling(self) -> bool | None:
@@ -77,6 +85,15 @@ MODELS: dict[str, OpenModel] = {m.id: m for m in [
     # plain multi-head attention (no GQA: Llama 2 predates it, so kv_heads equals the attention head count).
     OpenModel("llama-2-7b", "meta-llama/Llama-2-7b-hf", 6.74, 6.74, 32, 32, 128, 4096, "llama2", "small",
              vidur_profile={"id": "meta-llama/Llama-2-7b-hf", "devices": ("a100", "h100", "a40")}),
+    # Same reason, sized for the frontier tier: Llama-3-8B and Llama-2-7B's own context (8192 and 4096) is too
+    # short to even be offered against a workload whose measured requests run long, so Stage 6 had nothing to
+    # exercise there. CodeLlama-34B-Instruct and Qwen-72B are two more models Vidur bundles real kernel-timing
+    # profiles for on all three GPUs (its README's support table), and both carry a real 16k/32k context window,
+    # wide enough to actually fit a long-context frontier-class workload.
+    OpenModel("codellama-34b", "codellama/CodeLlama-34b-Instruct-hf", 33.7, 33.7, 48, 8, 128, 16384, "llama2",
+             "mid", vidur_profile={"id": "codellama/CodeLlama-34b-Instruct-hf", "devices": ("a100", "h100", "a40")}),
+    OpenModel("qwen-72b", "Qwen/Qwen-72B", 72.7, 72.7, 80, 64, 128, 32768, "qwen", "mid",
+             vidur_profile={"id": "Qwen/Qwen-72B", "devices": ("a100", "h100", "a40")}),
     OpenModel("qwen3-32b", "Qwen/Qwen3-32B", 32.8, 32.8, 64, 8, 128, 131072, "apache-2.0", "mid"),
     OpenModel("mistral-small-3.1-24b", "mistralai/Mistral-Small-3.1-24B-Instruct-2503", 24.0, 24.0, 40, 8, 128,
               131072, "apache-2.0", "small"),
@@ -100,8 +117,21 @@ MODELS: dict[str, OpenModel] = {m.id: m for m in [
               kv_bytes_per_token_bf16=2 * 10 * 4 * 512 * 2 + 2 * 50 * 16 * 256 * 2 * 1024 / 4096),
     OpenModel("gemma-4-26b-a4b", "google/gemma-4-26B-A4B-it", 25.81, 4.0, 30, 8, 256, 262144, "apache-2.0", "frontier",
               kv_bytes_per_token_bf16=2 * 5 * 2 * 512 * 2 + 2 * 25 * 8 * 256 * 2 * 1024 / 4096),
+    # DeepSeek-V3.2-Exp (the release LLMServingSim profiled) shares DeepSeek-V3.2's architecture exactly -- same
+    # 61-layer MLA + DeepSeek Sparse Attention shape (config.json: hidden_size 7168, qk_rope_head_dim 64,
+    # kv_lora_rank 512, 256 routed + 1 shared experts, 163840 context), "Exp" marking the exploratory release
+    # lineage, not a different tensor shape -- so its real fp8 profile applies here unchanged.
     OpenModel("deepseek-v3.2", "deepseek-ai/DeepSeek-V3.2", 671.0, 37.0, 61, 1, 576, 163840, "mit", "frontier",
-              kv_bytes_per_token_bf16=(512 + 64) * 61 * 2),
+              kv_bytes_per_token_bf16=(512 + 64) * 61 * 2,
+              llmservingsim_profile={"id": "deepseek-ai/DeepSeek-V3.2-Exp", "gpu": "RTXPRO6000", "precision": "fp8"}),
+    # Added so Stage 6 has an MoE model with a real measured profile at all -- Vidur can't simulate MoE architectures
+    # under any circumstances (its own docs), so every MoE model on the shortlist today is otherwise unrated for
+    # simulation purposes. Architecture read straight from Qwen/Qwen3-30B-A3B-Instruct-2507's own config.json (read
+    # 2026-10-07): 48 layers, 32 query / 4 KV heads (GQA), head_dim 128 (set independently of hidden_size 2048),
+    # 128 routed experts with 8 active, 262144-token native context.
+    OpenModel("qwen3-30b-a3b", "Qwen/Qwen3-30B-A3B-Instruct-2507", 30.5, 3.3, 48, 4, 128, 262144, "apache-2.0", "mid",
+              llmservingsim_profile={"id": "Qwen/Qwen3-30B-A3B-Instruct-2507", "gpu": "RTXPRO6000",
+                                     "precision": "bf16"}),
     OpenModel("qwen3-235b-a22b-2507", "Qwen/Qwen3-235B-A22B-Instruct-2507", 235.09, 22.0, 94, 4, 128, 262144,
               "apache-2.0", "frontier"),
     OpenModel("mistral-large-3", "mistralai/Mistral-Large-3-675B-Instruct-2512", 675.0, 41.0, 61, 1, 576, 262144,
@@ -178,7 +208,7 @@ def candidates_for(frontier_model: str | None, *, min_context: int = 0) -> tuple
             rated.append((m, prof["parity"], 1.0 if prof["parity"] else 0.0))
         elif pref.get("available"):
             rated.append((m, pref["win_rate"] >= PARITY, pref["win_rate"]))
-    diagnostic = [m for m in fits if m.vidur_profile and m.id not in {r[0].id for r in rated}]
+    diagnostic = [m for m in fits if (m.vidur_profile or m.llmservingsim_profile) and m.id not in {r[0].id for r in rated}]
     if cls in ("embedding", "other") or not rated:
         ids = CANDIDATES.get(cls, [])
         base = [MODELS[i] for i in ids if MODELS[i].context >= min_context]

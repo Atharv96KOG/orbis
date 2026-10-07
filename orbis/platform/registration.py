@@ -35,12 +35,12 @@ from fastapi import FastAPI, HTTPException
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
-from orbis.catalog.gpus import SPECS, supports
+from orbis.catalog.gpus import SPECS, VIDUR_DEVICE_VRAM_GB, supports
 from orbis.catalog.open_models import MODELS
-from orbis.catalog.types import SnapshotKind
+from orbis.catalog.types import Acquisition, SnapshotKind
 from orbis.economics import throughput
 from orbis.economics.workload import HOURS_PER_MONTH
-from orbis.platform import pricing, roi, shortlist, stages
+from orbis.platform import measurement, pricing, roi, shortlist, stages
 from orbis.platform.models import DecisionLock, Project, Stage, StageRun
 from orbis.platform.objectstore import ObjectStore, run_key
 from orbis.platform.provenance import Method, Tier, Value
@@ -50,12 +50,14 @@ from orbis.traffic.fit import MIN_SIZE_SAMPLES
 REGISTRATION = "registration.json"
 LOAD_QUANTILES = (0.25, 0.5, 0.75, 1.0)  # of the hourly load curve: the rate in the quietest..busiest hours
 
-_config: dict[str, Any] = {"store": None}
+_config: dict[str, Any] = {"store": None, "gpu_rental_provider": "stub", "gpu_rental_budget_usd": 3.0}
 
 
 def configure(settings: Settings) -> None:
     from orbis.platform.objectstore import object_store
     _config["store"] = object_store(settings.object_store)
+    _config["gpu_rental_provider"] = settings.gpu_rental_provider
+    _config["gpu_rental_budget_usd"] = settings.gpu_rental_budget_usd
 
 
 # --- the plan -----------------------------------------------------------------------------
@@ -148,8 +150,11 @@ def gpu_options(model_id: str) -> list[dict[str, Any]]:
 
 
 def _cheapest_rate(offers: list, gpu: str) -> tuple[float | None, str | None]:
-    """The cheapest on-demand price per GPU-hour for `gpu` in the locked price snapshots, and who charges it."""
-    rented = [o for o in offers if o.gpu == gpu and o.usd_per_gpu_hour is not None and o.acquisition.value == "on_demand"]
+    """The cheapest rented price per GPU-hour for `gpu` in the locked price snapshots (on-demand, spot, reserved or
+    serverless -- any way to rent it by the hour-equivalent), and who charges it. A purchase quote (`Acquisition.BUY`)
+    isn't a GPU-hour rate and is never a substitute for one here."""
+    rented = [o for o in offers
+             if o.gpu == gpu and o.usd_per_gpu_hour is not None and o.acquisition is not Acquisition.BUY]
     best = min(rented, key=lambda o: o.usd_per_gpu_hour, default=None)
     return (best.usd_per_gpu_hour, best.provider) if best else (None, None)
 
@@ -159,10 +164,12 @@ TP_STEPS = (1, 2, 4, 8)
 
 def rank_configs(model_id: str, traffic: dict, assumptions: dict, offers: list, *, vidur_only: bool = False,
                  limit: int = 1) -> list[dict[str, Any]]:
-    """The `limit` cheapest GPU configurations that actually fit this model and meet your SLO, by the same roofline
+    """Up to `limit` GPU configurations that actually fit this model and meet your SLO, by the same roofline
     estimate every option on the shortlist is priced with -- preferring ones Vidur can really simulate when a few
     are otherwise tied on cost, or considering only those (`vidur_only`) when the point is to hand them to Vidur
-    (orbis.platform.simulation.compare). A starting point to review, never applied for you."""
+    (orbis.platform.simulation.compare). Distinct GPUs come first (cheapest-fitting precision each), so comparing
+    actually compares hardware; a second precision of a GPU already covered only fills a slot once every GPU that
+    fits has one. A starting point to review, never applied for you."""
     m = MODELS.get(model_id)
     size_in, size_out = traffic.get("input_tokens") or {}, traffic.get("output_tokens") or {}
     mean_in, mean_out = size_in.get("mean") or size_in.get("p50"), size_out.get("mean") or size_out.get("p50")
@@ -186,9 +193,17 @@ def rank_configs(model_id: str, traffic: dict, assumptions: dict, offers: list, 
             for tp in TP_STEPS:
                 if tp > s.max_tp:
                     break
+                # Vidur itself: its memory planner always sizes weight memory at bf16 (2 bytes/weight), whatever
+                # precision it's told to run at -- quantization only changes its profiled execution *time*, never
+                # its own memory accounting; and it assumes a fixed VRAM per device *type* (VIDUR_DEVICE_VRAM_GB),
+                # not this specific SKU's real, possibly larger, VRAM. A candidate meant for a real Vidur run has to
+                # fit under both constraints, or the run it's handed to will fail with its own memory error.
+                mem_bytes = throughput.BYTES_PER_WEIGHT["bf16"] if vidur_only and vidur_ready else None
+                mem_vram = VIDUR_DEVICE_VRAM_GB.get(s.vidur_device) if vidur_only and vidur_ready else None
                 est = throughput.estimate(m, gpu_id, tp, precision, input_tokens=mean_in, output_tokens=mean_out,
                                           input_p95=size_in.get("p95"), slo_tpot_ms=slo_tpot, slo_ttft_ms=slo_ttft,
-                                          efficiency=efficiency)
+                                          efficiency=efficiency, memory_bytes_per_weight=mem_bytes,
+                                          memory_vram_gb=mem_vram)
                 if not est.fits:
                     continue  # the next, larger tp might; don't give up on this GPU/precision yet
                 found.append({"gpu": gpu_id, "precision": precision, "gpus_per_replica": tp,
@@ -197,8 +212,18 @@ def rank_configs(model_id: str, traffic: dict, assumptions: dict, offers: list, 
                              "tpot_ms": round(est.tpot_ms, 2), "usd_per_gpu_hour_times_tp": round(rate * tp, 4)})
                 break  # the smallest tp that fits this gpu/precision is its cheapest; a bigger one only costs more
     found.sort(key=lambda c: (not c["meets_slo"], not c["vidur_ready"], c["usd_per_gpu_hour_times_tp"]))
+    # Comparing is more useful across distinct hardware than across the same GPU at three precisions: cover every
+    # GPU that fits at least once, cheapest-fitting precision first, before a second precision of one already
+    # covered takes a slot -- still cheapest-first within each pass, so "top N" is N different, real alternatives
+    # whenever that many GPUs fit, not the same board three times over.
+    seen_gpus: set[str] = set()
+    first_pass, rest = [], []
+    for c in found:
+        (first_pass if c["gpu"] not in seen_gpus else rest).append(c)
+        seen_gpus.add(c["gpu"])
+    selected = (first_pass + rest)[:limit]
     out = []
-    for c in found[:limit]:
+    for c in selected:
         why = ["fits the model", "meets your SLO" if c["meets_slo"] else "doesn't meet your SLO (nothing that fits does)"]
         if c["vidur_ready"]:
             why.append("Vidur can simulate it for real")
@@ -409,6 +434,28 @@ def plan_for(session: Session, store: ObjectStore, project: Project, config: dic
     return roi.clean(plan)
 
 
+def measure_locked(session: Session, store: ObjectStore, project: Project,
+                   config: dict | None = None) -> dict[str, Any]:
+    """Rent the locked (or person-configured) model's exact GPU, replay its traffic, and record what actually
+    happened -- Stage 5's one real-hardware touch (orbis.platform.measurement). Cached: the same (model, GPU, TP,
+    precision) is never measured twice. Raises the same way `plan_for` does when there's nothing to measure (a
+    managed endpoint has no GPU; an unpriced/invalid config is rejected before anything is \"rented\")."""
+    plan = plan_for(session, store, project, config)
+    if plan["path"] != "hardware" or not plan["hardware"]:
+        raise ValueError("there is no GPU to measure: the locked option is a managed endpoint")
+    pool = plan["hardware"][0]  # the first pool: measuring every pool in a multi-pool plan is future work
+    traffic = plan["traffic"]
+    size_in, size_out = traffic.get("input_tokens") or {}, traffic.get("output_tokens") or {}
+    mean_in, mean_out = size_in.get("mean") or size_in.get("p50"), size_out.get("mean") or size_out.get("p50")
+    if not (mean_in and mean_out):
+        raise ValueError("the workload's request sizes are needed to measure a configuration")
+    profile = measurement.measure(store, _config["gpu_rental_provider"], model_id=plan["selected"]["model"],
+                                  gpu=pool["gpu"], tensor_parallel=pool["gpus_per_replica"] or 1,
+                                  precision=pool["precision"], mean_in=mean_in, mean_out=mean_out,
+                                  budget_usd_cap=_config["gpu_rental_budget_usd"], now=datetime.now(UTC))
+    return {"plan": plan, "measured_profile": profile.to_dict()}
+
+
 # --- the stage ----------------------------------------------------------------------------
 
 @stages.preparer(Stage.REGISTERED)
@@ -464,5 +511,17 @@ def register_routes(app: FastAPI, *, DB, CurrentUser, own_project, store: Object
         project = own_project(session, user, project_id)
         try:
             return {"run_id": None, "plan": plan_for(session, store, project, body.get("config") or body)}
+        except (stages.StageNotReady, ValueError) as e:
+            raise HTTPException(422, str(e)) from None
+
+    @app.post("/api/projects/{project_id}/registration/measure")
+    def measure_registration(project_id: uuid.UUID, body: dict, user: CurrentUser, session: DB):
+        """Stage 5's one real-hardware touch: rent the locked (or given) config's exact GPU, replay its traffic,
+        record what actually happened. Cached by (model, GPU, TP, precision) -- never measured twice. With no
+        real provider configured (ORBIS_GPU_RENTAL_PROVIDER=stub, the only one that exists today), this spends no
+        money and answers from the same roofline formula the plan above already uses, tagged `stub: true`."""
+        project = own_project(session, user, project_id)
+        try:
+            return measure_locked(session, store, project, (body or {}).get("config"))
         except (stages.StageNotReady, ValueError) as e:
             raise HTTPException(422, str(e)) from None

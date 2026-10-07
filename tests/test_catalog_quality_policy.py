@@ -75,7 +75,7 @@ def test_candidates_are_chosen_by_quality_cheapest_to_run_first():
     cls, models, why = candidates_for("gpt-4.1", min_context=4000)
     # a model with no quality data at all is appended regardless of rank -- unrated, never hidden; the sorted-by-
     # quality contract below is for the rated picks, which this carve-out deliberately sits outside
-    rated_models = [m for m in models if not m.vidur_profile]
+    rated_models = [m for m in models if not m.vidur_profile and not m.llmservingsim_profile]
     assert models and all(profile("gpt-4.1", m.id)["parity"] in (True, None) for m in rated_models)
     assert "on par with gpt-4.1 or better on public benchmarks" in why
     actives = [m.params_active_b for m in rated_models]

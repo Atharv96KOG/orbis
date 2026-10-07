@@ -375,3 +375,28 @@ def test_simulated_follows_what_was_actually_registered_not_the_original_lock(pl
 
     after = platform.get(f"/api/projects/{project_id}/simulation").json()
     assert after["result"] is None and "eligible:" in after["reason"] and "a100" in after["reason"]
+
+
+def test_registration_measure_runs_the_stub_provider_and_caches_it(platform):
+    """Stage 5's real-hardware touch (orbis.platform.measurement), at the API level: with no real provider
+    configured, it answers from the stub -- spends nothing, never claims T1 -- and the same (model, GPU, TP,
+    precision) is measured only once."""
+    project_id = project_with_traffic(platform, "gpt-4o", requests_per_day=400_000)
+    run_stage(platform, project_id, "roi_assessed")
+    run_stage(platform, project_id, "shortlisted")
+    group = platform.get(f"/api/projects/{project_id}/shortlist").json()["shortlist"]["groups"][0]
+    pick = next(c for c in group["candidates"] if c["kind"] == "self_host")
+    run_stage(platform, project_id, "locked", {"candidate_id": pick["id"]})
+    run_stage(platform, project_id, "registered")
+
+    first = platform.post(f"/api/projects/{project_id}/registration/measure", json={}).json()
+    profile = first["measured_profile"]
+    assert profile["stub"] is True and profile["tier"] == "T0_prior" and profile["cost_usd"] == 0.0
+    assert len(profile["points"]) == 4
+
+    again = platform.post(f"/api/projects/{project_id}/registration/measure", json={}).json()
+    assert again["measured_profile"]["measured_at"] == profile["measured_at"]  # cached, not re-measured
+
+    bad = platform.post(f"/api/projects/{project_id}/registration/measure",
+                        json={"config": {"gpu": "not-a-gpu", "precision": "fp8"}})
+    assert bad.status_code == 422

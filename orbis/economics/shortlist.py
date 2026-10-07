@@ -126,6 +126,17 @@ class Candidate:
                           [(h["gpu"], h["tp"], h["precision"], h.get("instance_type")) for h in self.hardware]])
         return hashlib.sha256(key.encode()).hexdigest()[:12]
 
+    @property
+    def simulatable(self) -> str | None:
+        """"vidur" or "llmservingsim" when a real serving simulator can exercise this self-hosted model -- the
+        diagnostic carve-out (orbis.catalog.open_models.candidates_for) that guarantees it a shortlist slot even
+        with no quality rating. The UI reads this to keep the option visible under every quality filter, not just
+        hidden behind one it can never pass for having no rating at all."""
+        if self.kind != "self_host":
+            return None
+        m = MODELS.get(self.model)
+        return "vidur" if m and m.vidur_profile else "llmservingsim" if m and m.llmservingsim_profile else None
+
     def to_dict(self, api_samples: np.ndarray | None = None) -> dict[str, Any]:
         out = {"id": self.id, "kind": self.kind, "model": self.model, "provider": self.provider,
                "acquisition": self.acquisition, "vendor": self.vendor, "cloud": self.cloud,
@@ -134,7 +145,7 @@ class Candidate:
                "notes": self.notes, "stale_prices": self.stale, "bill": self.bill,
                "quality_estimate": self.quality_estimate, "quality_profile": self.quality_profile,
                "features_unconfirmed": self.unconfirmed, "use_cases": self.use_cases,
-               "data_policy": self.data_policy}
+               "data_policy": self.data_policy, "simulatable": self.simulatable}
         if api_samples is not None and self.kind != "frontier_api":
             saving = api_samples - self.samples.total
             finite = saving[np.isfinite(saving)]
@@ -202,11 +213,12 @@ def build(w: Workload, frontier_model: str | None, price: ReconciledPrice | None
                      f"({', '.join(usage.needs)})")
     models = [m for m in models if usage_rules.allows_model(usage, m) is not False]
     class_models = [m.id for m in models]  # managed endpoints: any model of the class
-    # self-hosted: the leading few, each one allocated across every provider -- plus any model Vidur can honestly
-    # simulate (orbis.catalog.open_models.candidates_for always offers one when it fits), never capped out: Stage 6
-    # needs it on the shortlist to be lockable at all, whatever else ranks ahead of it.
-    ranked = [m for m in models if not m.vidur_profile]
-    models = ranked[:MODELS_PER_CLASS] + [m for m in models if m.vidur_profile]
+    # self-hosted: the leading few, each one allocated across every provider -- plus any model a real serving
+    # simulator (Vidur or LLMServingSim) can honestly exercise (orbis.catalog.open_models.candidates_for always
+    # offers one when it fits), never capped out: Stage 6 needs it on the shortlist to be lockable at all, whatever
+    # else ranks ahead of it.
+    ranked = [m for m in models if not (m.vidur_profile or m.llmservingsim_profile)]
+    models = ranked[:MODELS_PER_CLASS] + [m for m in models if m.vidur_profile or m.llmservingsim_profile]
     pool: list[Candidate] = []
 
     by_route = len(w.routes) > 1 and route_prices is not None and len(route_prices) == len(w.routes)
@@ -408,6 +420,14 @@ def _narrow(pool: list[Candidate]) -> list[Candidate]:
     self_hosted = [c for c in pool if c.kind == "self_host"]
     take(next((c for c in pool if c.kind == "managed_endpoint"), None))
     take(self_hosted[0] if self_hosted else None)
+    # A diagnostic model (Vidur or LLMServingSim can really simulate it) must survive here even when the same
+    # model id also has a cheaper managed-endpoint offering elsewhere in the pool -- otherwise the "for model in
+    # pool" dedup below keeps only that cheaper managed-endpoint row, and Stage 6 again has nothing self-hosted to
+    # lock for it, defeating the whole point of the carve-out (orbis.catalog.open_models.candidates_for).
+    diagnostic_models = {c.model for c in self_hosted
+                        if (m := MODELS.get(c.model)) and (m.vidur_profile or m.llmservingsim_profile)}
+    for model in diagnostic_models:
+        take(next(c for c in self_hosted if c.model == model))
     for cloud in ("AWS", "Azure", "Google Cloud"):  # the best option in each hyperscaler, whatever it costs:
         take(next((c for c in pool if c.cloud == cloud), None))  # many buyers start from the cloud they're in
     for model in dict.fromkeys(c.model for c in pool):  # each candidate model's cheapest option: the quality/cost

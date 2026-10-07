@@ -42,6 +42,13 @@ class GpuSpec:
                                      # per its own docs, so every VRAM variant of a family shares one key.
 
 
+# What Vidur's own device catalog (vidur.config.device_sku_config) assumes each device key has, in VRAM -- fixed
+# per device *type*, not per real-world SKU: its A40/A100/H100 configs are 45/80/80 GB respectively, whatever the
+# real card's own VRAM is (an H100 NVL's real 94 GB, say). A memory check meant to predict whether a real Vidur run
+# will actually fit has to use these, not GpuSpec.vram_gb, or it credits headroom Vidur itself will never grant.
+VIDUR_DEVICE_VRAM_GB: dict[str, float] = {"a40": 45.0, "a100": 80.0, "h100": 80.0}
+
+
 SPECS: dict[str, GpuSpec] = {s.id: s for s in [
     # NVIDIA
     GpuSpec("A10G-24GB", "nvidia", 24, 600, 125, None, 250, "pcie", 8, 0.30, 1.0,

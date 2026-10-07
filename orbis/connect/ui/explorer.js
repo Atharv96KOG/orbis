@@ -2493,7 +2493,12 @@
       weaker: ["warn", "quality: weaker"], much_weaker: ["critical", "quality: much weaker"] }[p.verdict] || ["neutral", p.verdict];
     return el("span", { class: `pill ${cls}`, title: p.text, text });
   }
-  const inFilter = (c, f) => f === "all" || (f === "parity" ? atParity(c) : f === "cloud" ? !!c.cloud : optionKind(c) === f);
+  // A model a real serving simulator (Vidur or LLMServingSim) can exercise is kept visible under every filter --
+  // it has no quality rating at all, so it can never pass the "parity" chip on its own merits, and hiding it there
+  // (the default whenever any rated option exists) would defeat the whole reason it's offered: to always be
+  // lockable for Stage 5/6, whatever else ranks ahead of it.
+  const inFilter = (c, f) => !!c.simulatable || f === "all" ||
+    (f === "parity" ? atParity(c) : f === "cloud" ? !!c.cloud : optionKind(c) === f);
   const listStates = new Map();  // workload -> {filter, sort}: kept across re-renders, separate per workload
   const optionKind = (c) => (c.kind === "managed_endpoint" ? "managed_endpoint" : c.kind === "self_host"
     ? (c.acquisition === "serverless" ? "serverless" : "dedicated") : "baseline");
@@ -2782,6 +2787,10 @@
   // those that meet the SLO on Vidur's own numbers.
   function compareResults(r, job) {
     if (!r.candidates.length) return [el("p", { class: "callout warn", text: "No candidates were generated." })];
+    const ms = (v) => (v ? `${v.p50.toFixed(0)} ms (p10 ${v.p10.toFixed(0)} – p90 ${v.p90.toFixed(0)})` : "n/a");
+    const s2 = (v) => (v ? `${v.p50.toFixed(2)} s (p10 ${v.p10.toFixed(2)} – p90 ${v.p90.toFixed(2)})` : "n/a");
+    const stat = (label, value, sub = "") => el("div", { class: "rt-stat" },
+      el("span", { class: "rt-label", text: label }), el("span", { class: "num rt-value", text: value }), sub ? el("span", { class: "rt-sub", text: sub }) : null);
     const head = ["", "Config", "$/month", "TTFT p50", "TPOT p50", "Throughput", "Peak mem", "SLO", "Capacity"];
     const rows = r.candidates.map((c, i) => {
       const res = c.available ? c.results : null;
@@ -2797,12 +2806,36 @@
           : el("span", { class: "pill critical", title: c.reason, text: "failed" }),
         c.available && c.capacity_note ? el("span", { class: "pill warn", title: c.capacity_note, text: "under-provisioned" }) : (c.available ? "ok" : "–")];
     });
+    // The full performance matrix per candidate, same shape as the single-run view -- not just the summary
+    // columns above -- so comparing doesn't trade away the detail a single simulation gives you.
+    const details = r.candidates.map((c, i) => {
+      const res = c.available ? c.results : null;
+      const label = `${c.recommended ? "★ " : ""}${i + 1}. ${c.gpus_per_replica}× ${c.gpu} · ${c.precision}`;
+      if (!c.available) return el("details", { class: "bill subtle" },
+        el("summary", {}, chevron(), el("span", { text: label })),
+        el("p", { class: "callout warn", text: c.reason }));
+      return el("details", { class: "bill subtle" },
+        el("summary", {}, chevron(), el("span", { text: label })),
+        el("div", { class: "rt-stats" },
+          stat("TTFT", ms(res.ttft_ms), "time to first token"),
+          stat("TPOT", ms(res.tpot_ms), "time per output token"),
+          stat("End to end", s2(res.e2e_s), "arrival to last token"),
+          stat("Scheduling delay", s2(res.scheduling_delay_s), "queued before it started")),
+        res.throughput || res.resource_behavior ? el("div", { class: "rt-stats" },
+          res.throughput ? stat("Throughput", `${res.throughput.output_tokens_per_s.toLocaleString()} output tok/s`, `${res.throughput.requests_per_s.toFixed(2)} req/s · ${res.throughput.basis}`) : null,
+          res.resource_behavior && res.resource_behavior.gpu_memory_pct ? stat("Peak GPU memory", `${res.resource_behavior.gpu_memory_pct.max}%`, "of device VRAM, Vidur's own figure") : null,
+          res.resource_behavior && res.resource_behavior.model_flops_utilization_pct ? stat("Peak MFU", `${res.resource_behavior.model_flops_utilization_pct.max}%`, "model FLOPs utilization") : null,
+          res.resource_behavior && res.resource_behavior.gpu_busy_pct ? stat("Peak GPU busy", `${res.resource_behavior.gpu_busy_pct.max}%`, "share of time serving a batch") : null) : null,
+        res.sample_requests.length ? table(["Prefill tokens", "Decode tokens", "TTFT (ms)", "End to end (s)"],
+          res.sample_requests.map((x) => [String(x.prefill_tokens), String(x.decode_tokens), x.ttft_ms.toFixed(1), x.e2e_s.toFixed(2)])) : null);
+    });
     return [
       el("div", { class: "verdict good" },
         el("strong", { text: `Configuration comparison: ${r.model}${r.workload ? ` (${r.workload})` : ""}` }),
         el("span", { text: `${r.candidates.length} of up to ${r.limit} requested candidate(s) actually run through real Vidur simulation -- the cheapest, SLO-feasible configurations for this model, by the roofline pre-filter (orbis.platform.registration.rank_configs)` }),
         el("span", { class: "seen id", text: `${shortSource(r.source)} · ${formatDate(r.generated_at)}` })),
       table(head, rows),
+      el("div", { class: "result-section" }, el("h4", { class: "result-title", text: "Performance matrix per candidate" }), ...details),
       el("p", { class: "phase-note", text: `${r.ranking_basis}. ${r.caveat}` }),
       pipelineLog(job)];
   }
@@ -3189,6 +3222,9 @@
         lockBtn),
       el("div", { class: "option-foot" },
         el("div", { class: "option-tags" }, quality, ...useCasePills(c), dataPill(c.data_policy), c.cloud ? el("span", { class: "pill neutral", text: `in ${c.cloud}` }) : null,
+          c.simulatable ? el("span", { class: "pill neutral",
+            title: "No quality rating exists for this model, but it's kept on the shortlist because a real serving simulator can run it -- lock it to measure real hardware performance (Stage 5/6), not to compare its quality.",
+            text: c.simulatable === "vidur" ? "Vidur-ready" : "LLMServingSim-ready" }) : null,
           c.features_unconfirmed ? el("span", { class: "pill warn", title: (c.notes || []).find((n) => n.startsWith("support for")) || "", text: "feature support unconfirmed" }) : null,
           c.stale_prices ? el("span", { class: "pill warn", text: "stale prices" }) : null),
         details));
