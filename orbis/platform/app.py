@@ -52,9 +52,11 @@ from orbis.platform import (
     pricing,
     profiling,
     quality,
+    registration,
     roi,
     runtime,
     shortlist,
+    simulation,
     stages,
 )
 from orbis.platform.audit import user_actor
@@ -104,7 +106,7 @@ def read_graph(graph_dir: str | None) -> tuple[dict, list, list] | None:
 
 # The stages after the code scan, each a module with configure(settings) and register_routes(app, ...); importing
 # one registers its stage's preparer, gate and executor.
-PHASE_MODULES = (runtime, profiling, pricing, roi, shortlist, quality)
+PHASE_MODULES = (runtime, profiling, pricing, roi, shortlist, quality, registration, simulation)
 
 EMPTY_GRAPH = {"generated_at": None, "status": None, "failed_connectors": [], "connectors": [], "entities": [],
                "relationships": [], "candidates": [], "unresolved": []}
@@ -156,10 +158,10 @@ def project_json(p: Project) -> dict[str, Any]:
             "created_at": _iso(p.created_at), "updated_at": _iso(p.updated_at)}
 
 
-def run_json(r: StageRun) -> dict[str, Any]:
+def run_json(r: StageRun, job_id: uuid.UUID | None = None) -> dict[str, Any]:
     return {
         "id": str(r.id), "stage": r.stage.value, "status": r.status.value,
-        "stale": r.stale_at is not None, "stale_reason": r.stale_reason,
+        "stale": r.stale_at is not None, "stale_reason": r.stale_reason, "job_id": str(job_id) if job_id else None,
         "inputs": {"commit_sha": r.commit_sha, "upstream_run_ids": r.upstream_run_ids,
                    "snapshot_ids": r.snapshot_ids, "params": r.params or {}, "code_version": r.code_version},
         "artifacts": r.artifacts, "headline": {k: v.to_dict() for k, v in r.headline.items()}, "error": r.error,
@@ -167,12 +169,14 @@ def run_json(r: StageRun) -> dict[str, Any]:
     }
 
 
-def stage_json(v: stages.StageView) -> dict[str, Any]:
+def stage_json(v: stages.StageView, session: Session | None = None) -> dict[str, Any]:
+    job_id = (session.scalars(select(Job.id).where(Job.stage_run_id == v.latest_run.id)).first()
+             if v.latest_run and session else None)
     return {"stage": v.stage.value, "label": v.label, "status": v.status, "can_start": v.can_start,
             "reason": v.reason, "available": v.stage in stages.EXECUTORS,  # False until its milestone lands
             "override": v.override,  # gated: the param that overrides the gate
             "current_run_id": str(v.current_run.id) if v.current_run else None,
-            "latest_run": run_json(v.latest_run) if v.latest_run else None}
+            "latest_run": run_json(v.latest_run, job_id) if v.latest_run else None}
 
 
 def credential_json(c: Credential) -> dict[str, Any]:
@@ -307,7 +311,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     @app.get("/api/projects/{project_id}")
     def get_project(project_id: uuid.UUID, user: CurrentUser, session: DB):
         project = own_project(session, user, project_id)
-        return {"project": project_json(project), "rail": [stage_json(v) for v in stages.rail(session, project)]}
+        return {"project": project_json(project), "rail": [stage_json(v, session) for v in stages.rail(session, project)]}
 
     @app.get("/api/projects/{project_id}/runs")
     def list_runs(project_id: uuid.UUID, user: CurrentUser, session: DB, stage: Stage | None = None):
@@ -315,7 +319,10 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         query = select(StageRun).where(StageRun.project_id == project.id)
         if stage:
             query = query.where(StageRun.stage == stage)
-        return {"runs": [run_json(r) for r in session.scalars(query.order_by(StageRun.created_at.desc()))]}
+        runs = list(session.scalars(query.order_by(StageRun.created_at.desc())))
+        jobs = dict(session.execute(select(Job.stage_run_id, Job.id).where(
+            Job.stage_run_id.in_([r.id for r in runs]))).all())
+        return {"runs": [run_json(r, jobs.get(r.id)) for r in runs]}
 
     @app.post("/api/projects/{project_id}/stages/{stage}/runs", status_code=202)
     def start_stage(project_id: uuid.UUID, stage: Stage, body: StageRunIn, user: CurrentUser, session: DB):

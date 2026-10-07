@@ -21,8 +21,8 @@ from orbis.traffic.types import RouteFingerprint, SizeStats
 
 SECONDS_PER_MONTH = 30 * 24 * 3600
 HOURS_PER_MONTH = 730.0  # the convention cloud prices use
-DEFAULT_INPUT = SizeStats(0, 1000.0, 800.0, 3000.0, 6000.0, "lognorm", (0.8, 0.0, 800.0), "prior")
-DEFAULT_OUTPUT = SizeStats(0, 250.0, 200.0, 700.0, 1200.0, "lognorm", (0.7, 0.0, 200.0), "prior")
+DEFAULT_INPUT = SizeStats(0, 1000.0, 800.0, 3000.0, 6000.0, "lognormal", (0.8, 0.0, 800.0), "prior")
+DEFAULT_OUTPUT = SizeStats(0, 250.0, 200.0, 700.0, 1200.0, "lognormal", (0.7, 0.0, 200.0), "prior")
 
 
 @dataclass(frozen=True)
@@ -84,7 +84,7 @@ class Workload:
 
 
 def _sample(s: SizeStats, rng: np.random.Generator, n: int = 20_000) -> np.ndarray:
-    if s.family == "lognorm" and len(s.params) == 3 and s.params[0] > 0:
+    if s.family == "lognormal" and len(s.params) == 3 and s.params[0] > 0:
         shape, loc, scale = s.params
         return np.maximum(rng.lognormal(math.log(max(scale, 1e-9)), shape, n) + loc, 1.0)
     # an empirical summary without a fit: a log-normal through its median and p95

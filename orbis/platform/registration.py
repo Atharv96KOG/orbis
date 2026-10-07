@@ -1,0 +1,468 @@
+"""
+Stage 5: the Registered stage, as a plan. The locked model and hardware, picked up from Stage 4 automatically, with
+every setting the registration run will use and what it will cost.
+
+Registration is the one hardware touch: the locked model on the locked GPUs, benchmarked against a replay of the
+customer's traffic. Orbis can't run hardware here, so this stage does not measure anything. It reads the signed lock
+(Stage 4's decision), checks the signature, and lays out the run:
+
+  The model        what was locked: model, parameters (and active parameters for a mixture of experts), context,
+                   license, provider, how it is bought.
+  The hardware     per pool: GPU, GPUs per replica (tensor parallel), precision, instance, region, price per GPU-hour,
+                   the serving settings the shortlist assumed (batch size, the most the memory allows, KV-cache and
+                   weight memory, tokens/s), replicas at peak and the most GPUs that means.
+  Cost and latency monthly cost with its range, TTFT and TPOT against the SLOs, end-to-end estimate.
+  The benchmark    load points from the customer's own hourly load curve (its quartiles, up to the peak), at the
+                   per-replica rate each implies; requests per point is the number that makes a size distribution count
+                   (orbis.traffic.fit.MIN_SIZE_SAMPLES); the GPU-hours and cost follow from those. Provisioning and
+                   model-load time are not in the quote.
+
+A managed endpoint has no hardware: the stage becomes a probe of the endpoint (same load points, per-token cost).
+
+Everything is a T0 estimate carried over from the shortlist (a roofline model, not measurements), and the result says
+`measured: false`. A real run replaces the estimates with measurements.
+
+  GET /api/projects/{id}/registration   the plan for the current lock (the run's artifact, or computed from the lock)
+"""
+# No `from __future__ import annotations` here: FastAPI resolves the app's dependency aliases (DB, CurrentUser) in
+# register_routes from live annotations.
+import math
+import uuid
+from datetime import UTC, datetime
+from typing import Any
+
+from fastapi import FastAPI, HTTPException
+from sqlalchemy import select
+from sqlalchemy.orm import Session
+
+from orbis.catalog.gpus import SPECS, supports
+from orbis.catalog.open_models import MODELS
+from orbis.catalog.types import SnapshotKind
+from orbis.economics import throughput
+from orbis.economics.workload import HOURS_PER_MONTH
+from orbis.platform import pricing, roi, shortlist, stages
+from orbis.platform.models import DecisionLock, Project, Stage, StageRun
+from orbis.platform.objectstore import ObjectStore, run_key
+from orbis.platform.provenance import Method, Tier, Value
+from orbis.platform.settings import Settings
+from orbis.traffic.fit import MIN_SIZE_SAMPLES
+
+REGISTRATION = "registration.json"
+LOAD_QUANTILES = (0.25, 0.5, 0.75, 1.0)  # of the hourly load curve: the rate in the quietest..busiest hours
+
+_config: dict[str, Any] = {"store": None}
+
+
+def configure(settings: Settings) -> None:
+    from orbis.platform.objectstore import object_store
+    _config["store"] = object_store(settings.object_store)
+
+
+# --- the plan -----------------------------------------------------------------------------
+
+def _price_per_gpu_hour(prices: list[dict], gpu: str) -> float | None:
+    row = next((p for p in prices if p.get("unit") == "USD/GPU-hour" and str(p.get("what", "")).startswith(gpu)), None)
+    return row["amount"] if row else None
+
+
+def _replicas(decision: dict, hw: dict, traffic: dict, assumptions: dict, single_pool: bool) -> tuple[int | None, str]:
+    """Replicas of a pool at peak, and where the number comes from."""
+    sized = ((decision.get("cost_usd_per_month") or {}).get("replicas") or {}).get("p90")
+    if single_pool and sized:
+        return math.ceil(sized), "sized by the shortlist at the 90th percentile of its draws"
+    cap = (hw.get("serving") or {}).get("requests_per_s")
+    peak = traffic.get("peak_rps")
+    if not cap or not peak:
+        return None, "needs the measured peak rate"
+    headroom = (assumptions.get("headroom") or {}).get("mode") or 1.0  # the assumption's most likely value
+    need = peak * hw.get("load_share", 1.0) * headroom / cap
+    return max(1, math.ceil(need)), "peak rate x this pool's share x headroom (the assumption's most likely value) / requests per second one replica sustains"
+
+
+def _pool(decision: dict, hw: dict, traffic: dict, assumptions: dict, single_pool: bool) -> dict[str, Any]:
+    serving = hw.get("serving") or {}
+    gpu = SPECS.get(hw["gpu"])
+    replicas, basis = _replicas(decision, hw, traffic, assumptions, single_pool)
+    per_instance = max(hw.get("gpus_per_instance") or 1, hw["tp"])
+    gpus = None if replicas is None else math.ceil(replicas * hw["tp"] / per_instance) * per_instance
+    return {"gpu": hw["gpu"], "vendor": gpu.vendor if gpu else None, "vram_gb": gpu.vram_gb if gpu else None,
+            "gpus_per_replica": hw["tp"], "precision": hw["precision"], "provider": hw["provider"],
+            "instance_type": hw.get("instance_type"), "gpus_per_instance": hw.get("gpus_per_instance"),
+            "region": hw.get("region"), "acquisition": hw["acquisition"], "autoscale": hw.get("autoscale"),
+            "load_share": hw.get("load_share"),
+            "usd_per_gpu_hour": _price_per_gpu_hour(decision.get("prices") or [], hw["gpu"]),
+            "serving": {"batch_size": serving.get("batch"), "max_batch_size": serving.get("max_batch"),
+                        "requests_per_s_per_replica": serving.get("requests_per_s"),
+                        "output_tokens_per_s_per_replica": serving.get("output_tokens_per_s"),
+                        "ttft_ms": serving.get("ttft_ms"), "tpot_ms": serving.get("tpot_ms"),
+                        "weights_gb": serving.get("weights_gb"), "kv_gb_per_sequence": serving.get("kv_gb_per_sequence"),
+                        "fits": serving.get("fits"), "reason": serving.get("reason") or None},
+            "peak_replicas": replicas, "replicas_basis": basis, "max_gpus": gpus}
+
+
+CONFIG_KEYS = ("gpu", "gpus_per_replica", "precision", "batch_size", "max_gpus", "usd_per_gpu_hour")
+
+
+def clean_config(config: dict | None) -> dict[str, Any]:
+    """The person's GPU configuration, checked: only known keys, a known GPU and precision, positive whole numbers."""
+    config = {k: v for k, v in (config or {}).items() if k in CONFIG_KEYS and v not in (None, "")}
+    if not config:
+        return {}
+    if config.get("gpu") not in SPECS:
+        raise ValueError(f"gpu must be one of {', '.join(sorted(SPECS))}")
+    if config.get("precision") not in throughput.BYTES_PER_WEIGHT:
+        raise ValueError(f"precision must be one of {', '.join(throughput.BYTES_PER_WEIGHT)}")
+    for key in ("gpus_per_replica", "batch_size", "max_gpus"):
+        if key in config:
+            try:
+                config[key] = int(config[key])
+            except (TypeError, ValueError):
+                raise ValueError(f"{key} must be a whole number") from None
+            if config[key] < 1:
+                raise ValueError(f"{key} must be at least 1")
+    config.setdefault("gpus_per_replica", 1)
+    if "usd_per_gpu_hour" in config:
+        try:
+            config["usd_per_gpu_hour"] = float(config["usd_per_gpu_hour"])
+        except (TypeError, ValueError):
+            raise ValueError("usd_per_gpu_hour must be a number") from None
+        if config["usd_per_gpu_hour"] < 0:
+            raise ValueError("usd_per_gpu_hour can't be negative")
+    return config
+
+
+def gpu_options(model_id: str) -> list[dict[str, Any]]:
+    """Every accelerator the person can choose, with what it offers for this model -- including, where it's real,
+    whether Vidur (Stage 6) could actually simulate this model on it. The person still picks; nothing is
+    auto-selected for them from this."""
+    m = MODELS.get(model_id)
+    vidur_devices = m.vidur_profile["devices"] if m and m.vidur_profile else ()
+    out = []
+    for gpu_id, s in sorted(SPECS.items()):
+        out.append({"id": gpu_id, "vendor": s.vendor, "vram_gb": s.vram_gb, "max_gpus_per_replica": s.max_tp,
+                    "precisions": [p for p in throughput.BYTES_PER_WEIGHT if supports(gpu_id, p)],
+                    "mem_bw_gbps": s.mem_bw_gbps, "interconnect": s.tp_interconnect,
+                    "model_fits_one_gpu_bf16": bool(m and m.params_total_b * 2.0 < s.vram_gb * throughput.GPU_MEMORY_UTILIZATION),
+                    "vidur_ready": s.vidur_device is not None and s.vidur_device in vidur_devices})
+    return out
+
+
+def _cheapest_rate(offers: list, gpu: str) -> tuple[float | None, str | None]:
+    """The cheapest on-demand price per GPU-hour for `gpu` in the locked price snapshots, and who charges it."""
+    rented = [o for o in offers if o.gpu == gpu and o.usd_per_gpu_hour is not None and o.acquisition.value == "on_demand"]
+    best = min(rented, key=lambda o: o.usd_per_gpu_hour, default=None)
+    return (best.usd_per_gpu_hour, best.provider) if best else (None, None)
+
+
+TP_STEPS = (1, 2, 4, 8)
+
+
+def rank_configs(model_id: str, traffic: dict, assumptions: dict, offers: list, *, vidur_only: bool = False,
+                 limit: int = 1) -> list[dict[str, Any]]:
+    """The `limit` cheapest GPU configurations that actually fit this model and meet your SLO, by the same roofline
+    estimate every option on the shortlist is priced with -- preferring ones Vidur can really simulate when a few
+    are otherwise tied on cost, or considering only those (`vidur_only`) when the point is to hand them to Vidur
+    (orbis.platform.simulation.compare). A starting point to review, never applied for you."""
+    m = MODELS.get(model_id)
+    size_in, size_out = traffic.get("input_tokens") or {}, traffic.get("output_tokens") or {}
+    mean_in, mean_out = size_in.get("mean") or size_in.get("p50"), size_out.get("mean") or size_out.get("p50")
+    if not m or not (mean_in and mean_out):
+        return []
+    efficiency = (assumptions.get("throughput_efficiency") or {}).get("mode") or 1.0
+    slo_tpot = assumptions.get("slo_tpot_ms") or math.inf
+    slo_ttft = assumptions.get("slo_ttft_ms") or math.inf
+    vidur_devices = m.vidur_profile["devices"] if m.vidur_profile else ()
+    found = []
+    for gpu_id, s in SPECS.items():
+        vidur_ready = s.vidur_device in vidur_devices
+        if vidur_only and not vidur_ready:
+            continue
+        rate, who = _cheapest_rate(offers, gpu_id)
+        if rate is None:
+            continue
+        for precision in throughput.BYTES_PER_WEIGHT:
+            if not supports(gpu_id, precision):
+                continue
+            for tp in TP_STEPS:
+                if tp > s.max_tp:
+                    break
+                est = throughput.estimate(m, gpu_id, tp, precision, input_tokens=mean_in, output_tokens=mean_out,
+                                          input_p95=size_in.get("p95"), slo_tpot_ms=slo_tpot, slo_ttft_ms=slo_ttft,
+                                          efficiency=efficiency)
+                if not est.fits:
+                    continue  # the next, larger tp might; don't give up on this GPU/precision yet
+                found.append({"gpu": gpu_id, "precision": precision, "gpus_per_replica": tp,
+                             "meets_slo": est.meets_slo, "vidur_ready": vidur_ready,
+                             "usd_per_gpu_hour": rate, "rate_source": who, "ttft_ms": round(est.ttft_ms, 1),
+                             "tpot_ms": round(est.tpot_ms, 2), "usd_per_gpu_hour_times_tp": round(rate * tp, 4)})
+                break  # the smallest tp that fits this gpu/precision is its cheapest; a bigger one only costs more
+    found.sort(key=lambda c: (not c["meets_slo"], not c["vidur_ready"], c["usd_per_gpu_hour_times_tp"]))
+    out = []
+    for c in found[:limit]:
+        why = ["fits the model", "meets your SLO" if c["meets_slo"] else "doesn't meet your SLO (nothing that fits does)"]
+        if c["vidur_ready"]:
+            why.append("Vidur can simulate it for real")
+        out.append(c | {"why": "; ".join(why)})
+    return out
+
+
+def recommend_config(model_id: str, traffic: dict, assumptions: dict, offers: list) -> dict[str, Any] | None:
+    """The single cheapest fitting, SLO-meeting configuration -- see rank_configs."""
+    ranked = rank_configs(model_id, traffic, assumptions, offers, limit=1)
+    return ranked[0] if ranked else None
+
+
+def custom_pool(decision: dict, traffic: dict, assumptions: dict, config: dict, offers: list) -> dict[str, Any]:
+    """The pool for the person's own GPU configuration: the serving estimate re-run for it, replicas and GPUs sized to
+    the peak (or fixed by their GPU cap, with a check that the cap carries the peak), and an always-on cost."""
+    model = MODELS[decision["model"]]
+    tp = config["gpus_per_replica"]
+    size_in = (traffic.get("input_tokens") or {})
+    size_out = (traffic.get("output_tokens") or {})
+    mean_in, mean_out = size_in.get("mean") or size_in.get("p50"), size_out.get("mean") or size_out.get("p50")
+    if not (mean_in and mean_out):
+        raise ValueError("the workload's request sizes are needed to estimate a configuration")
+    efficiency = (assumptions.get("throughput_efficiency") or {}).get("mode") or 1.0
+    est = throughput.estimate(model, config["gpu"], tp, config["precision"], input_tokens=mean_in, output_tokens=mean_out,
+                              input_p95=size_in.get("p95"), slo_tpot_ms=assumptions.get("slo_tpot_ms") or math.inf,
+                              slo_ttft_ms=assumptions.get("slo_ttft_ms") or math.inf, efficiency=efficiency,
+                              batch_cap=config.get("batch_size"))
+    if "usd_per_gpu_hour" in config:
+        rate, who = config["usd_per_gpu_hour"], "you"
+    else:
+        rate, who = _cheapest_rate(offers, config["gpu"])
+    headroom = (assumptions.get("headroom") or {}).get("mode") or 1.0
+    peak = traffic.get("peak_rps")
+    needed = math.ceil(peak * headroom / est.requests_per_s) if peak and est.requests_per_s else None
+    replicas = max(1, config["max_gpus"] // tp) if "max_gpus" in config else needed
+    gpu = SPECS[config["gpu"]]
+    gpus = None if replicas is None else replicas * tp
+    capacity = None if replicas is None else replicas * est.requests_per_s
+    ops = (decision.get("cost_usd_per_month") or {}).get("ops", {}).get("p50") or 0.0
+    month = None if gpus is None or rate is None else gpus * rate * HOURS_PER_MONTH
+    serving = est.to_dict()
+    return {"gpu": config["gpu"], "vendor": gpu.vendor, "vram_gb": gpu.vram_gb, "gpus_per_replica": tp,
+            "precision": config["precision"], "provider": who if who != "you" else "your price",
+            "instance_type": None, "gpus_per_instance": None, "region": None, "acquisition": "on_demand",
+            "autoscale": False, "load_share": 1.0, "usd_per_gpu_hour": rate,
+            "rate_source": "entered by you" if who == "you" else (f"cheapest on-demand price in the locked snapshots ({who})"
+                                                                  if rate is not None else "no price found: enter one"),
+            "serving": {"batch_size": serving["batch"], "max_batch_size": serving["max_batch"],
+                        "requests_per_s_per_replica": serving["requests_per_s"],
+                        "output_tokens_per_s_per_replica": serving["output_tokens_per_s"],
+                        "ttft_ms": serving["ttft_ms"] if math.isfinite(serving["ttft_ms"]) else None,
+                        "tpot_ms": serving["tpot_ms"] if math.isfinite(serving["tpot_ms"]) else None,
+                        "weights_gb": serving["weights_gb"], "kv_gb_per_sequence": serving["kv_gb_per_sequence"],
+                        "fits": serving["fits"], "reason": serving["reason"] or None},
+            "peak_replicas": replicas,
+            "replicas_basis": ("fixed by your GPU cap" if "max_gpus" in config else
+                               "peak rate x headroom (the assumption's most likely value) / requests per second one "
+                               "replica sustains"),
+            "max_gpus": gpus, "needed_replicas_for_peak": needed,
+            "capacity_rps": capacity, "peak_rps": peak,
+            "carries_peak": None if capacity is None or not peak else bool(capacity >= peak * headroom),
+            "usd_per_month_always_on": None if month is None else round(month + ops, 2),
+            "cost_basis": "GPUs x price per GPU-hour x 730 hours, always on, plus the locked option's engineering/ops cost"}
+
+
+def _load_points(traffic: dict) -> list[dict[str, Any]]:
+    """The benchmark's load points: quartiles of the customer's hourly load curve, up to its peak."""
+    hourly = sorted(traffic.get("hourly_peak_rps") or [])
+    if not hourly:
+        return []
+    points = []
+    for q in LOAD_QUANTILES:
+        rate = hourly[min(len(hourly) - 1, max(0, math.ceil(q * len(hourly)) - 1))]
+        label = "peak hour" if q == 1.0 else f"{int(q * 100)}th percentile hour"
+        if rate > 0 and all(abs(rate - p["rps"]) > 1e-12 for p in points):
+            points.append({"label": label, "rps": rate})
+    return points
+
+
+def build_plan(decision: dict, group: dict, assumptions: dict, lock: dict, now: datetime, config: dict | None = None,
+               offers: list | None = None) -> dict[str, Any]:
+    """The registration plan for a locked decision; `group` is the shortlist's group for its workload."""
+    traffic = group.get("traffic") or {}
+    model = MODELS.get(decision["model"])
+    cost = (decision.get("cost_usd_per_month") or {}).get("total") or {}
+    infra = (decision.get("cost_usd_per_month") or {})
+    selected = {"candidate_id": decision["id"], "kind": decision["kind"], "model": decision["model"],
+                "hf_id": model.hf_id if model else None,
+                "params_total_b": model.params_total_b if model else None,
+                "params_active_b": model.params_active_b if model else None,
+                "mixture_of_experts": model.moe if model else None, "context_tokens": model.context if model else None,
+                "license": model.license if model else None, "provider": decision["provider"],
+                "acquisition": decision["acquisition"], "workload": group.get("workload"),
+                "replaces": group.get("frontier_model")}
+    points = _load_points(traffic)
+    plan: dict[str, Any] = {
+        "status": "planned", "measured": False, "tier": Tier.T0_PRIOR.value, "generated_at": now.isoformat(),
+        "selected": selected,
+        "from_lock": {"locked_at": lock.get("locked_at"), "locked_by": lock.get("locked_by"),
+                      "shortlist_run_id": lock.get("shortlist_run_id"), "signature_verified": True,
+                      "price_snapshot_ids": lock.get("price_snapshot_ids")},
+        "traffic": {k: traffic.get(k) for k in ("requests_per_month", "mean_rps", "peak_rps", "arrival_cv",
+                                                "input_tokens", "output_tokens")},
+        "cost": {"usd_per_month": cost, "infra_usd_per_month": infra.get("infra", {}).get("p50"),
+                 "ops_usd_per_month": infra.get("ops", {}).get("p50"),
+                 "saving_vs_api_usd_per_month": decision.get("saving_vs_api_usd_per_month"),
+                 "basis": decision.get("basis")},
+        "slo": {"ttft_ms": assumptions.get("slo_ttft_ms"), "tpot_ms": assumptions.get("slo_tpot_ms")},
+        "caveats": [("Every figure is the shortlist's estimate (a roofline model, tier T0). Nothing has been "
+                     "measured: a real registration run replaces these with measurements."),
+                    "The quote leaves out provisioning and model-load time."]}
+    out_p50 = (traffic.get("output_tokens") or {}).get("p50")
+    n = MIN_SIZE_SAMPLES
+    if decision["kind"] == "managed_endpoint":
+        prices = {p["what"].rsplit(" ", 1)[-1]: p["amount"] for p in decision.get("prices") or []
+                  if str(p.get("unit", "")).startswith("USD/Mtok")}
+        in_p50 = (traffic.get("input_tokens") or {}).get("p50")
+        per_request = ((in_p50 or 0) * prices.get("input", 0) + (out_p50 or 0) * prices.get("output", 0)) / 1e6 \
+            if prices and in_p50 and out_p50 else None
+        plan |= {"path": "managed_endpoint", "hardware": [], "max_gpus": 0,
+                 "latency": {"ttft_ms": None, "tpot_ms": None, "source": "measured by the probe: an endpoint publishes "
+                             "no latency model"},
+                 "benchmark": {"kind": "probe", "requests_per_point": n, "load_points": [
+                     {**p, "requests": n, "duration_min": round(n / p["rps"] / 60, 2)} for p in points],
+                     "trace": "a replay of requests sampled from your measured size distribution",
+                     "quote_usd": round(per_request * n * len(points), 2) if per_request is not None else None,
+                     "quote_basis": "requests x points x (input p50 x input price + output p50 x output price)"}}
+        return plan
+    pools_raw = decision.get("hardware") or []
+    pools = [_pool(decision, h, traffic, assumptions, len(pools_raw) == 1) for h in pools_raw]
+    plan["locked_hardware"] = pools
+    if config:  # the person's own GPU configuration replaces what was locked
+        pools = [custom_pool(decision, traffic, assumptions, config, offers or [])]
+        plan["configured_by"] = "you"
+        plan["config"] = config
+        plan["cost"]["usd_per_month_always_on"] = pools[0]["usd_per_month_always_on"]
+    worst = max(pools, key=lambda p: p["serving"]["tpot_ms"] or 0) if pools else None
+    latency = decision.get("latency_ms") or {}
+    ttft, tpot = latency.get("ttft_p95_ms"), latency.get("tpot_ms")
+    if config and pools:
+        ttft, tpot = pools[0]["serving"]["ttft_ms"], pools[0]["serving"]["tpot_ms"]
+    plan |= {"path": "hardware", "hardware": pools, "max_gpus": sum(p["max_gpus"] or 0 for p in pools),
+             "latency": {"ttft_p95_ms": ttft, "tpot_ms": tpot,
+                         "e2e_p50_ms": round(ttft + out_p50 * tpot) if ttft and tpot and out_p50 else None,
+                         "meets_slo": None if ttft is None or tpot is None else
+                         bool(ttft <= (assumptions.get("slo_ttft_ms") or math.inf)
+                              and tpot <= (assumptions.get("slo_tpot_ms") or math.inf)),
+                         "worst_pool": worst["gpu"] if worst else None,
+                         "source": "the roofline estimate (T0), for one p95-length prompt, unqueued"}}
+    registered = []  # one replica of each pool is registered, at the per-replica rate each load point implies
+    quote = 0.0
+    for pool in pools:
+        if not pool["peak_replicas"]:
+            continue
+        cap = pool["serving"]["requests_per_s_per_replica"]
+        rows = []
+        for p in points:
+            per_replica = p["rps"] * (pool["load_share"] or 1.0) / pool["peak_replicas"]
+            minutes = n / per_replica / 60 if per_replica > 0 else None
+            rows.append({"label": p["label"], "rps": p["rps"], "per_replica_rps": per_replica,
+                         "busy_share": per_replica / cap if cap else None, "requests": n,
+                         "duration_min": round(minutes, 2) if minutes is not None else None})
+        hours = sum(r["duration_min"] or 0 for r in rows) / 60 * pool["gpus_per_replica"]
+        usd = hours * pool["usd_per_gpu_hour"] if pool["usd_per_gpu_hour"] is not None else None
+        quote += usd or 0
+        registered.append({"gpu": pool["gpu"], "gpu_hours": round(hours, 3),
+                           "usd": round(usd, 2) if usd is not None else None, "load_points": rows})
+    plan["benchmark"] = {"kind": "ground_truth", "requests_per_point": n, "pools": registered,
+                         "trace": "a replay of requests sampled from your measured size distribution, at each load point",
+                         "quote_usd": round(quote, 2) if registered else None,
+                         "quote_basis": "per-point duration (requests / per-replica rate) x GPUs per replica x price per "
+                                        f"GPU-hour; {n} requests per point is the count that makes a size distribution "
+                                        "count in Stage 2"}
+    return plan
+
+
+# --- reading the lock ---------------------------------------------------------------------
+
+def _locked(session: Session, store: ObjectStore, project: Project) -> tuple[dict, dict, dict, dict, datetime]:
+    """(decision, shortlist group, assumptions, lock record, now) for the project's current lock."""
+    run = stages.shown_run(session, project.id, Stage.LOCKED)
+    lock = session.scalars(select(DecisionLock).where(DecisionLock.stage_run_id == run.id)).first() if run else None
+    if lock is None:
+        raise stages.StageNotReady("lock a shortlist candidate first: registration uses what was locked")
+    if not shortlist.verify(lock, store):
+        raise ValueError("the lock's signature doesn't verify: registration won't use a decision that was edited")
+    record = lock.record
+    shortlist_run = session.get(StageRun, lock.shortlist_run_id)
+    result = roi.artifact(store, shortlist_run, shortlist.SHORTLIST) or {}
+    decision = record["decision"]
+    group = next((g for g in result.get("groups", []) if g.get("workload") == decision.get("workload")), {})
+    return decision, group, record.get("assumptions") or {}, record, datetime.now(UTC)
+
+
+def plan_for(session: Session, store: ObjectStore, project: Project, config: dict | None = None) -> dict[str, Any]:
+    """The plan for the current lock; with `config`, for the person's own GPU configuration instead of the locked one."""
+    decision, group, assumptions, record, now = _locked(session, store, project)
+    config = clean_config(config)
+    if config and decision["kind"] == "managed_endpoint":
+        raise ValueError("the locked option is a managed endpoint: there is no GPU to configure")
+    offers = pricing.load(session, store, record.get("price_snapshot_ids") or [], SnapshotKind.GPU_OFFERS) \
+        if config or decision["kind"] != "managed_endpoint" else []
+    plan = build_plan(decision, group, assumptions, record, now, config, offers)
+    if plan["path"] == "hardware":
+        plan["gpu_options"] = gpu_options(decision["model"])
+        plan["suggested_config"] = recommend_config(decision["model"], group.get("traffic") or {}, assumptions, offers)
+    return roi.clean(plan)
+
+
+# --- the stage ----------------------------------------------------------------------------
+
+@stages.preparer(Stage.REGISTERED)
+def _prepare(session: Session, project: Project, commit_sha: str | None,
+             params: dict) -> tuple[str | None, list[str]]:
+    run = stages.current_run(session, project.id, Stage.LOCKED)
+    if run is None:
+        raise stages.StageNotReady("lock a shortlist candidate first")
+    try:
+        clean_config(params.get("config"))
+    except ValueError as e:
+        raise stages.StageNotReady(str(e)) from None
+    return commit_sha, list(run.snapshot_ids)
+
+
+@stages.executor(Stage.REGISTERED)
+def _register(ctx: stages.StageContext) -> stages.StageResult:
+    store = _config["store"] if ctx.store is None else ctx.store
+    now = datetime.now(UTC)
+    plan = plan_for(ctx.session, store, ctx.project, (ctx.run.params or {}).get("config"))
+    key = run_key(ctx.project.id, ctx.run.id, REGISTRATION)
+    store.put(key, roi.dump(plan))
+    sel = plan["selected"]
+    ctx.job.event(f"registration planned for {sel['model']} on {sel['provider']} ({sel['acquisition']}); "
+                  "no hardware was run")
+    headline = {"max_gpus": Value(plan["max_gpus"], "GPUs", "orbis.platform.registration: the locked decision", now,
+                                  Method.ESTIMATED, Tier.T0_PRIOR)}
+    quote = plan["benchmark"].get("quote_usd")
+    if quote is not None:
+        headline["registration_quote_usd"] = Value(quote, "USD", "orbis.platform.registration: load points x price",
+                                                   now, Method.ESTIMATED, Tier.T0_PRIOR)
+    return stages.StageResult(artifacts=[key], headline=headline)
+
+
+def register_routes(app: FastAPI, *, DB, CurrentUser, own_project, store: ObjectStore, **_: Any) -> None:
+    @app.get("/api/projects/{project_id}/registration")
+    def get_registration(project_id: uuid.UUID, user: CurrentUser, session: DB):
+        project = own_project(session, user, project_id)
+        # A run only answers for the current lock when it's current itself (succeeded, not stale); a stale or
+        # failed run -- even the only one in history -- must never stand in for what's locked now.
+        run = stages.current_run(session, project.id, Stage.REGISTERED)
+        saved = roi.artifact(store, run, REGISTRATION) if run else None
+        if saved:
+            return {"run_id": str(run.id), "plan": saved, "freshness": stages.stale_note(run)}
+        try:  # no current run: the live plan for the current lock, so the choice can be seen before (re)running it
+            return {"run_id": None, "plan": plan_for(session, store, project), "freshness": None}
+        except (stages.StageNotReady, ValueError) as e:
+            return {"run_id": None, "plan": None, "reason": str(e)}
+
+    @app.post("/api/projects/{project_id}/registration/estimate")
+    def estimate_registration(project_id: uuid.UUID, body: dict, user: CurrentUser, session: DB):
+        """The plan for a GPU configuration the person typed in, without starting a run."""
+        project = own_project(session, user, project_id)
+        try:
+            return {"run_id": None, "plan": plan_for(session, store, project, body.get("config") or body)}
+        except (stages.StageNotReady, ValueError) as e:
+            raise HTTPException(422, str(e)) from None

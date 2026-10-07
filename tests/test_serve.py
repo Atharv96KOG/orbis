@@ -102,7 +102,8 @@ def test_the_page_is_about_the_project_the_server_is_for(local):
     rail = {s["stage"]: s for s in local.get(f"/api/projects/{project['id']}").json()["rail"]}
     assert rail["discovered"]["available"] is True     # discovery has its executor
     assert rail["profiled"]["available"] is True       # M2 brought Profiled's
-    assert rail["registered"]["available"] is False    # its milestone (M5) hasn't landed
+    assert rail["simulated"]["available"] is True      # M6 brought Simulated's
+    assert rail["canaried"]["available"] is False      # its milestone (M7) hasn't landed
 
 
 # --- local discovery -------------------------------------------------------------------

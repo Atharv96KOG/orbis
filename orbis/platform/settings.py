@@ -30,6 +30,11 @@ Repository access and scanning (M1):
   ORBIS_GITHUB_API_URL              default https://api.github.com (GitHub Enterprise: its /api/v3)
   ORBIS_SEMGREP                     the Semgrep binary; default `semgrep` on PATH
   ORBIS_SCAN_DIR                    where scan workspaces are made; default the system temp dir
+
+Stage 6 (M6), Simulated:
+  ORBIS_VIDUR_DIR     a checkout of github.com/microsoft/vidur (MIT); unset: the stage says it isn't set up
+  ORBIS_VIDUR_PYTHON  the Python binary in Vidur's own venv (its README: Python 3.10, its own requirements.txt --
+                     not Orbis's interpreter, Vidur's dependencies don't mix with Orbis's)
 """
 from __future__ import annotations
 
@@ -61,6 +66,8 @@ class Settings:
     scan_dir: str | None = None
     graph_dir: str | None = None
     project: str | None = None
+    vidur_dir: str | None = None
+    vidur_python: str | None = None
 
     def __post_init__(self):
         if self.worker not in WORKER_MODES:
@@ -87,4 +94,6 @@ class Settings:
             scan_dir=env.get("ORBIS_SCAN_DIR") or None,
             graph_dir=env.get("ORBIS_GRAPH_DIR") or None,
             project=env.get("ORBIS_PROJECT") or None,
+            vidur_dir=env.get("ORBIS_VIDUR_DIR") or None,
+            vidur_python=env.get("ORBIS_VIDUR_PYTHON") or None,
         )

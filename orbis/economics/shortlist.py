@@ -41,10 +41,12 @@ from typing import Any
 
 import numpy as np
 
-from orbis.catalog import benchmarks, data_policy, quality
+from orbis.catalog import benchmarks, data_policy, quality, use_cases
 from orbis.catalog.gpus import spec
+from orbis.catalog.names import normalize_model
 from orbis.catalog.open_models import MODELS, candidates_for
 from orbis.catalog.types import Acquisition, EndpointOffer, GpuOffer, ReconciledPrice
+from orbis.economics import flips, router
 from orbis.economics import usage as usage_rules
 from orbis.economics.allocation import allocate
 from orbis.economics.assumptions import Assumptions
@@ -77,6 +79,7 @@ HYPERSCALERS = {"aws": "AWS", "amazon bedrock": "AWS", "azure": "Azure", "azure 
 MAX_CANDIDATES = 12  # the baseline plus up to 11 options: the view filters and sorts them
 NON_NVIDIA_WITHIN = 1.5  # keep the best non-NVIDIA option if its p50 is within 1.5x of the best self-hosted one
 MODELS_PER_CLASS = 3
+FLIP_DRAWS = 300  # Monte Carlo draws per re-pricing in the flip-point search: it prices options many times
 
 
 @dataclass(eq=False)  # compared by identity: it holds sample arrays
@@ -99,6 +102,7 @@ class Candidate:
     quality_profile: dict | None = None                # tagged benchmarks vs the frontier model
     data_policy: dict | None = None                    # what happens to prompts, against the requirements
     unconfirmed: bool = False                          # a feature the usage needs isn't confirmed for it
+    use_cases: dict | None = None                      # what the model is best and weaker at (orbis.catalog.use_cases)
 
     @property
     def p50(self) -> float:
@@ -129,7 +133,7 @@ class Candidate:
                "hardware": self.hardware, "prices": self.prices, "latency_ms": self.latency, "quality": self.quality,
                "notes": self.notes, "stale_prices": self.stale, "bill": self.bill,
                "quality_estimate": self.quality_estimate, "quality_profile": self.quality_profile,
-               "features_unconfirmed": self.unconfirmed,
+               "features_unconfirmed": self.unconfirmed, "use_cases": self.use_cases,
                "data_policy": self.data_policy}
         if api_samples is not None and self.kind != "frontier_api":
             saving = api_samples - self.samples.total
@@ -198,7 +202,11 @@ def build(w: Workload, frontier_model: str | None, price: ReconciledPrice | None
                      f"({', '.join(usage.needs)})")
     models = [m for m in models if usage_rules.allows_model(usage, m) is not False]
     class_models = [m.id for m in models]  # managed endpoints: any model of the class
-    models = models[:MODELS_PER_CLASS]   # self-hosted: the leading few, each one allocated across every provider
+    # self-hosted: the leading few, each one allocated across every provider -- plus any model Vidur can honestly
+    # simulate (orbis.catalog.open_models.candidates_for always offers one when it fits), never capped out: Stage 6
+    # needs it on the shortlist to be lockable at all, whatever else ranks ahead of it.
+    ranked = [m for m in models if not m.vidur_profile]
+    models = ranked[:MODELS_PER_CLASS] + [m for m in models if m.vidur_profile]
     pool: list[Candidate] = []
 
     by_route = len(w.routes) > 1 and route_prices is not None and len(route_prices) == len(w.routes)
@@ -291,8 +299,8 @@ def build(w: Workload, frontier_model: str | None, price: ReconciledPrice | None
                      f"({', '.join(sorted({c.provider for c in failing})[:6])})")
     pool = [c for c in pool if c.data_policy["status"] != data_policy.FAILS]
     if a.min_quality_win_rate is not None:
-        weak = [c for c in pool if c.quality_estimate.get("available")
-                and c.quality_estimate["win_rate"] < a.min_quality_win_rate]
+        weak = [c for c in pool if not c.quality_estimate.get("available")
+                or c.quality_estimate["win_rate"] < a.min_quality_win_rate]
         if weak:
             notes.append(f"{len(weak)} options left out: people preferred them under "
                          f"{a.min_quality_win_rate:.0%} of the time in public blind votes")
@@ -305,18 +313,49 @@ def build(w: Workload, frontier_model: str | None, price: ReconciledPrice | None
     chosen = _narrow(pool)
     for c in chosen:  # itemize only what's shown
         c.bill = self_host_bill(w, c.pools, a) if c.pools else endpoint_bill(w, c.endpoint, a) if c.endpoint else None
+        c.use_cases = use_cases.fit(c.model)
+    frontier_key = normalize_model(frontier_model) if frontier_model else None
+    stay.use_cases = use_cases.fit(frontier_key) if frontier_key else None
+    task, task_why = use_cases.workload_use_cases(usage.usage, input_p95=w.input_tokens.p95)
+    suggestions = use_cases.picks(task, [c.model for c in pool if c.kind != "frontier_api"], frontier_key)
+    cheapest: dict[str, Candidate] = {}
+    for c in sorted((c for c in pool if c.kind == "managed_endpoint"), key=lambda c: c.p50):
+        cheapest.setdefault(c.model, c)
+    best_single = min((c.p50 for c in chosen if c.kind != "frontier_api"), default=None)
+    routing = router.plan(w, stay.p50, price, list(cheapest.values()), a, d, best_single, stay.samples.basis)
+    try:
+        flip_points = flips.analyze(w, stay, chosen, a, draws(a, FLIP_DRAWS))
+    except (ValueError, ArithmeticError, KeyError, IndexError) as e:
+        flip_points = {"available": False, "reason": f"couldn't be solved: {e}"}
     api_samples = api.total if np.isfinite(api.total).any() else None
     return {"workload": w.name, "frontier_model": frontier_model, "capability_class": cls, "class_reason": why,
             "volume_measured": w.has_volume,
             "candidates": _scoped(w.name, [stay.to_dict()] + [c.to_dict(api_samples) for c in chosen]),
             "considered": considered | {"options_priced": len(pool)}, "notes": notes, "range_basis": range_basis(d),
             "usage": usage.to_dict(),
+            "routing": routing, "flips": flip_points, "traffic": _traffic(w),
+            "task": {"use_cases": task, "why": task_why, "suggestions": suggestions,
+                     "caveat": "based on public benchmark percentiles for the task's needed capabilities, not an "
+                               "eval on your own prompts"},
             "requirements": {"require_no_training": a.require_no_training, "max_retention_days": a.max_retention_days,
                              "require_zero_retention": a.require_zero_retention,
                              "required_certifications": list(a.required_certifications),
                              "quality_focus": a.quality_focus, "min_quality_win_rate": a.min_quality_win_rate,
                              "quality_capabilities": list(a.quality_capabilities),
                              "data_terms_reviewed": data_policy.seed_date()}}
+
+
+def _traffic(w: Workload) -> dict[str, Any]:
+    """The workload's traffic as the registration run needs it: rates, the diurnal curve and request sizes."""
+    return {"requests_per_month": w.requests_per_month.amount if w.requests_per_month else None,
+            "mean_rps": w.mean_rps, "peak_rps": w.peak_rps, "arrival_cv": w.arrival_cv,
+            "hourly_peak_rps": [float(x) for x in w.hourly_peak_rps()],
+            "input_tokens": {"mean": w.input_tokens.mean, "p50": w.input_tokens.p50, "p95": w.input_tokens.p95,
+                             "method": w.input_tokens.method, "n": w.input_tokens.n,
+                             "family": w.input_tokens.family, "params": list(w.input_tokens.params)},
+            "output_tokens": {"mean": w.output_tokens.mean, "p50": w.output_tokens.p50, "p95": w.output_tokens.p95,
+                              "method": w.output_tokens.method, "n": w.output_tokens.n,
+                              "family": w.output_tokens.family, "params": list(w.output_tokens.params)}}
 
 
 def _hybrid(w: Workload, m, cfgs, bases, bursts, trough: float, a: Assumptions, d: Draws, now: datetime,

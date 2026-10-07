@@ -32,6 +32,12 @@ class OpenModel:
     license: str
     capability: str             # small | mid | frontier | reasoning
     kv_bytes_per_token_bf16: float | None = None  # override for compressed KV (MLA); None: computed from heads
+    vidur_profile: dict | None = None  # {"id": its exact Vidur HF id, "devices": the device keys Vidur bundled it
+                                       # for}: real facts read off github.com/microsoft/vidur's own data files, set
+                                       # only for a model Vidur can actually simulate. orbis.platform.simulation
+                                       # reads this; orbis.catalog.open_models.candidates_for always offers such a
+                                       # model (labeled unrated if it has no quality data) so Stage 6 has something
+                                       # real to exercise end to end.
 
     @property
     def tool_calling(self) -> bool | None:
@@ -56,6 +62,21 @@ class OpenModel:
 
 MODELS: dict[str, OpenModel] = {m.id: m for m in [
     OpenModel("llama-3.1-8b", "meta-llama/Llama-3.1-8B-Instruct", 8.03, 8.03, 32, 8, 128, 131072, "llama3.1", "small"),
+    # Added specifically so Stage 6 (orbis.platform.simulation) has a model Vidur can honestly simulate: Vidur
+    # bundles real kernel-timing profiles for the base Meta-Llama-3-8B, on A100 only (not H100, not A40 -- its own
+    # README's support table). The base and instruct checkpoints are the identical architecture (same tensor
+    # shapes, same FLOPs), so the base model's timing profile is exact for the instruct model's throughput; only
+    # the fine-tuned weights differ, which never changes latency. No quality data exists for this exact, now
+    # superseded release (not in Epoch's hub, retired from LMArena's current leaderboard snapshot) -- candidates_for
+    # offers it anyway, labeled unrated, rather than silently hiding the one model this stage can exercise.
+    OpenModel("llama-3-8b", "meta-llama/Meta-Llama-3-8B-Instruct", 8.03, 8.03, 32, 8, 128, 8192, "llama3", "small",
+             vidur_profile={"id": "meta-llama/Meta-Llama-3-8B", "devices": ("a100",)}),
+    # Added for the same reason, with real coverage of all three GPUs Vidur models at all (A100, H100, A40):
+    # Llama-2-7B is one of its bundled models on every one, where Llama-3-8B is A100-only. It's the exact base
+    # checkpoint Vidur profiled (no base/instruct substitution needed this time -- Meta's own hf id), dense,
+    # plain multi-head attention (no GQA: Llama 2 predates it, so kv_heads equals the attention head count).
+    OpenModel("llama-2-7b", "meta-llama/Llama-2-7b-hf", 6.74, 6.74, 32, 32, 128, 4096, "llama2", "small",
+             vidur_profile={"id": "meta-llama/Llama-2-7b-hf", "devices": ("a100", "h100", "a40")}),
     OpenModel("qwen3-32b", "Qwen/Qwen3-32B", 32.8, 32.8, 64, 8, 128, 131072, "apache-2.0", "mid"),
     OpenModel("mistral-small-3.1-24b", "mistralai/Mistral-Small-3.1-24B-Instruct-2503", 24.0, 24.0, 40, 8, 128,
               131072, "apache-2.0", "small"),
@@ -157,9 +178,11 @@ def candidates_for(frontier_model: str | None, *, min_context: int = 0) -> tuple
             rated.append((m, prof["parity"], 1.0 if prof["parity"] else 0.0))
         elif pref.get("available"):
             rated.append((m, pref["win_rate"] >= PARITY, pref["win_rate"]))
+    diagnostic = [m for m in fits if m.vidur_profile and m.id not in {r[0].id for r in rated}]
     if cls in ("embedding", "other") or not rated:
         ids = CANDIDATES.get(cls, [])
-        return cls, [MODELS[i] for i in ids if MODELS[i].context >= min_context], why
+        base = [MODELS[i] for i in ids if MODELS[i].context >= min_context]
+        return cls, base + [m for m in diagnostic if m.id not in {b.id for b in base}], why
     parity = sorted(((m, score) for m, ok, score in rated if ok), key=lambda pair: (pair[0].params_active_b, -pair[1]))
     below = sorted(((m, score) for m, ok, score in rated if not ok), key=lambda pair: -pair[1])
     picks = parity[:MAX_CANDIDATES]
@@ -172,7 +195,9 @@ def candidates_for(frontier_model: str | None, *, min_context: int = 0) -> tuple
     else:
         why = (f"no open model reaches parity with {name} on public benchmarks; these are the closest, so every "
                "option here trades some quality for cost")
-    return cls, [m for m, _ in picks], why
+    chosen = [m for m, _ in picks]
+    chosen += [m for m in diagnostic if m.id not in {c.id for c in chosen}]
+    return cls, chosen, why
 
 
 def open_model_for(name: str) -> OpenModel | None:

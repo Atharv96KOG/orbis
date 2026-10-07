@@ -242,3 +242,136 @@ def test_stale_results_are_still_shown_with_a_warning(platform):
     assert "ROI-assessed re-ran" in view["freshness"]["reason"]
     rail = {s["stage"]: s for s in platform.get(f"/api/projects/{project_id}").json()["rail"]}
     assert rail["locked"]["can_start"] is False  # a stale shortlist can't be locked from
+
+
+def test_registration_follows_the_lock_and_lets_a_gpu_configuration_be_tried(platform):
+    """Stage 5, end to end: it picks up the self-hosted lock automatically, lists real GPU options (including
+    A100/H100), and re-estimates a configuration the person chose without starting a run."""
+    project_id = project_with_traffic(platform, "gpt-4o", requests_per_day=400_000)
+    run_stage(platform, project_id, "roi_assessed")
+    run_stage(platform, project_id, "shortlisted")
+    group = platform.get(f"/api/projects/{project_id}/shortlist").json()["shortlist"]["groups"][0]
+    pick = next(c for c in group["candidates"] if c["kind"] == "self_host")
+    run_stage(platform, project_id, "locked", {"candidate_id": pick["id"]})
+
+    reg = run_stage(platform, project_id, "registered")
+    assert reg["status"] == "succeeded", reg["error"]
+    doc = platform.get(f"/api/projects/{project_id}/registration").json()
+    plan = doc["plan"]
+    assert plan["path"] == "hardware" and plan["selected"]["model"] == pick["model"]
+    assert plan["locked_hardware"][0]["gpu"] == pick["hardware"][0]["gpu"]
+    ids = {o["id"] for o in plan["gpu_options"]}
+    assert {"A100-80GB", "H100-SXM-80GB", "L40S-48GB"} <= ids          # every known accelerator, not only the locked one
+    assert all("vram_gb" in o and "precisions" in o for o in plan["gpu_options"])
+
+    # trying a different GPU, without starting a run
+    est = platform.post(f"/api/projects/{project_id}/registration/estimate",
+                        json={"config": {"gpu": "H100-SXM-80GB", "precision": "fp8"}}).json()
+    tried = est["plan"]
+    assert tried["configured_by"] == "you" and tried["hardware"][0]["gpu"] == "H100-SXM-80GB"
+    assert tried["locked_hardware"][0]["gpu"] == plan["locked_hardware"][0]["gpu"]  # what was locked still shown
+
+    bad = platform.post(f"/api/projects/{project_id}/registration/estimate",
+                        json={"config": {"gpu": "not-a-gpu", "precision": "fp8"}})
+    assert bad.status_code == 422 and "gpu must be one of" in bad.json()["detail"]
+
+
+def test_simulated_stage_says_vidur_isnt_set_up_until_it_is(platform):
+    """Stage 6 end to end at the API level: wired in, reachable, honest when Vidur isn't configured."""
+    project_id = project_with_traffic(platform, "gpt-4o", requests_per_day=400_000)
+    run_stage(platform, project_id, "roi_assessed")
+    run_stage(platform, project_id, "shortlisted")
+    group = platform.get(f"/api/projects/{project_id}/shortlist").json()["shortlist"]["groups"][0]
+    pick = next(c for c in group["candidates"] if c["kind"] == "self_host")
+    run_stage(platform, project_id, "locked", {"candidate_id": pick["id"]})
+    run_stage(platform, project_id, "registered")
+
+    sim = platform.get(f"/api/projects/{project_id}/simulation").json()
+    assert sim["result"] is None and "ORBIS_VIDUR_DIR" in sim["reason"]
+
+    refused = run_stage(platform, project_id, "simulated", expect=409)
+    assert "ORBIS_VIDUR_DIR" in refused["detail"]
+
+
+def test_registration_never_shows_an_old_locks_plan_after_a_new_lock_fails(platform):
+    """A succeeded Registered run from an earlier, self-hosted lock must never be served once the project has moved
+    on to a different lock -- even if every run against the new lock has failed."""
+    project_id = project_with_traffic(platform, "gpt-4o", requests_per_day=400_000)
+    run_stage(platform, project_id, "roi_assessed")
+    run_stage(platform, project_id, "shortlisted")
+    group = platform.get(f"/api/projects/{project_id}/shortlist").json()["shortlist"]["groups"][0]
+    self_hosted = next(c for c in group["candidates"] if c["kind"] == "self_host")
+    endpoint = next(c for c in group["candidates"] if c["kind"] == "managed_endpoint")
+
+    run_stage(platform, project_id, "locked", {"candidate_id": self_hosted["id"]})
+    old = run_stage(platform, project_id, "registered")
+    assert old["status"] == "succeeded"
+    assert platform.get(f"/api/projects/{project_id}/registration").json()["plan"]["path"] == "hardware"
+
+    run_stage(platform, project_id, "locked", {"candidate_id": endpoint["id"]})
+    # a bare run succeeds (the probe path); never shows the old hardware plan either
+    probe = run_stage(platform, project_id, "registered")
+    assert probe["status"] == "succeeded"
+    doc = platform.get(f"/api/projects/{project_id}/registration").json()
+    assert doc["plan"]["path"] == "managed_endpoint"
+
+    # a leftover GPU config from the old self-hosted lock (exactly the client bug: a stale `pendingConfig`) fails
+    stale_config = {"gpu": "A100-80GB", "precision": "bf16"}
+    failed = run_stage(platform, project_id, "registered", {"config": stale_config})
+    assert failed["status"] == "failed" and "managed endpoint" in failed["error"]
+
+    # the earlier successful probe run is still current (succeeded, not stale) and is what's shown -- never the
+    # failed run's error, and never the old self-hosted hardware plan from before this lock
+    doc = platform.get(f"/api/projects/{project_id}/registration").json()
+    assert doc["plan"]["path"] == "managed_endpoint" and doc["run_id"] == probe["id"]
+
+
+def test_a_vidur_eligible_model_is_always_offered_unrated_without_hiding_the_others(platform):
+    """orbis.catalog.open_models.candidates_for's carve-out, exercised through the real shortlist: llama-3-8b (a
+    real Vidur profile, A100 only) appears lockable alongside every normally-rated candidate, never displacing one,
+    and its GPU options correctly mark only A100 as Vidur-ready."""
+    project_id = project_with_traffic(platform, "gpt-4o", requests_per_day=400_000)
+    run_stage(platform, project_id, "roi_assessed")
+    shortlist_run = run_stage(platform, project_id, "shortlisted")
+    assert shortlist_run["status"] == "succeeded", shortlist_run["error"]
+    group = platform.get(f"/api/projects/{project_id}/shortlist").json()["shortlist"]["groups"][0]
+    ids = [c["model"] for c in group["candidates"]]
+    assert "llama-3-8b" in ids                                   # the carve-out: always offered
+    assert len([c for c in group["candidates"] if c["kind"] == "self_host"]) >= 2  # existing picks untouched
+
+    pick = next(c for c in group["candidates"] if c["model"] == "llama-3-8b")
+    assert pick["quality_profile"]["verdict"] == "not_measured" or not (pick.get("quality_estimate") or {}).get("available")
+
+    run_stage(platform, project_id, "locked", {"candidate_id": pick["id"]})
+    reg = run_stage(platform, project_id, "registered")
+    assert reg["status"] == "succeeded", reg["error"]
+    plan = platform.get(f"/api/projects/{project_id}/registration").json()["plan"]
+    assert plan["selected"]["model"] == "llama-3-8b"
+    gpus = {o["id"]: o["vidur_ready"] for o in plan["gpu_options"]}
+    assert gpus["A100-80GB"] is True and gpus["H100-SXM-80GB"] is False and gpus.get("A40", False) is False
+
+
+def test_simulated_follows_what_was_actually_registered_not_the_original_lock(platform, monkeypatch):
+    """Registering a different GPU configuration in Stage 5 (A100, Vidur-ready) must change Stage 6's eligibility --
+    it must never keep checking the GPU the shortlist originally allocated at lock time."""
+    from orbis.platform import simulation
+    monkeypatch.setitem(simulation._config, "vidur_dir", "/fake")
+    monkeypatch.setitem(simulation._config, "vidur_python", "/fake/python")
+    project_id = project_with_traffic(platform, "gpt-4o", requests_per_day=400_000)
+    run_stage(platform, project_id, "roi_assessed")
+    run_stage(platform, project_id, "shortlisted")
+    group = platform.get(f"/api/projects/{project_id}/shortlist").json()["shortlist"]["groups"][0]
+    pick = next(c for c in group["candidates"] if c["model"] == "llama-3-8b")
+    run_stage(platform, project_id, "locked", {"candidate_id": pick["id"]})
+    run_stage(platform, project_id, "registered")  # whatever GPU the shortlist's ILP picked (cost-optimal, not A100)
+
+    before = platform.get(f"/api/projects/{project_id}/simulation").json()
+    assert before["result"] is None
+
+    reg = run_stage(platform, project_id, "registered", {"config": {"gpu": "A100-80GB", "precision": "bf16"}})
+    assert reg["status"] == "succeeded", reg["error"]
+    plan = platform.get(f"/api/projects/{project_id}/registration").json()["plan"]
+    assert plan["hardware"][0]["gpu"] == "A100-80GB"
+
+    after = platform.get(f"/api/projects/{project_id}/simulation").json()
+    assert after["result"] is None and "eligible:" in after["reason"] and "a100" in after["reason"]
