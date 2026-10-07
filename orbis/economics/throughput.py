@@ -82,13 +82,31 @@ def _weights_read_bytes(m: OpenModel, weight_bytes: float, batch: int) -> float:
 
 def estimate(m: OpenModel, gpu: str, tp: int, precision: str, *, input_tokens: float, output_tokens: float,
              input_p95: float | None = None, slo_tpot_ms: float, slo_ttft_ms: float,
-             efficiency: float = 1.0, batch_cap: int | None = None) -> ServingEstimate:
-    """One replica (`tp` devices) of `m` on `gpu` at `precision`, serving requests of the given mean sizes."""
+             efficiency: float = 1.0, batch_cap: int | None = None,
+             memory_bytes_per_weight: float | None = None, memory_vram_gb: float | None = None) -> ServingEstimate:
+    """One replica (`tp` devices) of `m` on `gpu` at `precision`, serving requests of the given mean sizes.
+
+    `memory_bytes_per_weight`, when given, overrides only the bytes/weight used to size weight memory (and so the
+    KV-cache budget left over) -- compute and bandwidth still get the real, requested `precision`'s speed. Vidur's
+    own memory planner always assumes 2 bytes/weight no matter what precision it's told to run at (its own
+    `MemoryPlanner._get_parameter_memory_per_device` -- it only varies execution *time* per precision via its
+    profiled predictor, never weight memory), so a quantized config whose cost this prices as fitting in less
+    memory can still fail for real inside Vidur. Passing bf16's 2.0 here for a Vidur-bound candidate keeps the fit
+    check honest about what Vidur will actually enforce.
+
+    `memory_vram_gb`, when given, overrides the device's VRAM for that same memory check only. Vidur's own device
+    catalog (`vidur.config.device_sku_config`) models exactly three fixed SKUs -- a40 at 45 GB, a100 at 80 GB, h100
+    at 80 GB -- whatever the real-world card's actual VRAM is (an H100 NVL or a 94 GB variant, say); its memory
+    planner only ever sees that fixed number. Passing it here for a Vidur-bound candidate keeps the fit check from
+    assuming headroom Vidur itself will never grant."""
     s = spec(gpu)
     input_p95 = input_p95 or input_tokens
+    vram_gb = memory_vram_gb if memory_vram_gb is not None else s.vram_gb
     wbytes = BYTES_PER_WEIGHT[precision] * (QUANT_OVERHEAD if precision not in ("bf16", "fp16") else 1.0)
+    mem_wbytes = memory_bytes_per_weight if memory_bytes_per_weight is not None else wbytes
     kv_value_bytes = 1.0 if precision == "fp8" and s.fp8_tflops else 2.0
     weights_gb = m.params_total_b * wbytes  # 1e9 params x bytes / 1e9
+    mem_weights_gb = m.params_total_b * mem_wbytes  # what actually has to fit, per memory_bytes_per_weight above
     kv_per_token = m.kv_bytes_per_token(kv_value_bytes)
     kv_per_seq_gb = kv_per_token * (input_tokens + output_tokens / 2) / 1e9  # average live context, read each step
     kv_peak_gb = kv_per_token * (input_p95 + output_tokens) / 1e9  # what a long sequence holds at its end
@@ -105,10 +123,10 @@ def estimate(m: OpenModel, gpu: str, tp: int, precision: str, *, input_tokens: f
         return nope(f"{gpu} splits a model across at most {s.max_tp} devices")
     if m.context < input_p95 + output_tokens:
         return nope(f"{m.id}'s {m.context}-token context is shorter than the p95 request")
-    usable_gb = tp * (s.vram_gb * GPU_MEMORY_UTILIZATION - RUNTIME_OVERHEAD_GB)
-    kv_budget_gb = usable_gb - weights_gb
+    usable_gb = tp * (vram_gb * GPU_MEMORY_UTILIZATION - RUNTIME_OVERHEAD_GB)
+    kv_budget_gb = usable_gb - mem_weights_gb
     if kv_budget_gb <= 0:
-        return nope(f"{weights_gb:.0f} GB of weights don't fit in {tp} x {s.vram_gb:.0f} GB")
+        return nope(f"{mem_weights_gb:.0f} GB of weights don't fit in {tp} x {vram_gb:.0f} GB")
     max_batch = int(kv_budget_gb / max(kv_peak_gb, 1e-9))
     if max_batch < 1:
         return nope("no memory left for even one sequence's KV cache at this context length")

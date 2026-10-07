@@ -40,6 +40,7 @@ import subprocess
 import tempfile
 import uuid
 from datetime import UTC, datetime
+from functools import cache
 from pathlib import Path
 from typing import Any
 
@@ -131,11 +132,53 @@ def _events(line: str) -> str | None:
     return None
 
 
+@cache
+def _network_variants(vidur_dir: str, device: str) -> tuple[str, ...]:
+    """Every network-topology profile Vidur bundles for this device family -- its own data/profiling/network/
+    <name> directories named "<device>_..." (e.g. "a100_pairwise_nvlink", "a100_dgx") -- so which tensor-parallel
+    degrees are actually simulatable is read from what Vidur shipped, never assumed."""
+    base = Path(vidur_dir) / "data" / "profiling" / "network"
+    if not base.is_dir():
+        return ()
+    return tuple(sorted(p.name for p in base.iterdir() if p.is_dir() and p.name.startswith(f"{device}_")))
+
+
+@cache
+def _network_device_for(vidur_dir: str, device: str, tp: int) -> str | None:
+    """Which of Vidur's bundled network-topology profiles for `device` has real all_reduce timing data for this
+    `tp` degree -- read straight from the shipped CSV's own `num_workers` column, never a fixed TP-support list:
+    Vidur's own default topology ("a100_pairwise_nvlink", regardless of device, if this were left unset) only
+    covers TP 2/4 for either GPU family, so a TP8 replica silently trained on empty data and crashed before this.
+    Only called for `tp > 1`: a single-GPU replica needs no cross-GPU communication at all, so the caller never
+    looks this up (and an empty/missing profiling tree, as in a test double, is never mistaken for "TP1 unsupported")."""
+    for name in _network_variants(vidur_dir, device):
+        path = Path(vidur_dir) / "data" / "profiling" / "network" / name / "all_reduce.csv"
+        try:
+            with open(path, newline="") as f:
+                workers = {int(row["num_workers"]) for row in csv.DictReader(f)}
+        except (OSError, KeyError, ValueError):
+            continue
+        if tp in workers:
+            return name
+    return None
+
+
 def run_vidur(vidur_dir: str, vidur_python: str, *, model: str, device: str, tp: int, replicas: int,
               trace_file: Path, qps: float, max_tokens: int, out_dir: Path,
               on_event=lambda msg: None) -> subprocess.CompletedProcess:
+    network_flags = []
+    if tp > 1:
+        network_device = _network_device_for(vidur_dir, device, tp)
+        if network_device is None:
+            args = [vidur_python, "-m", "vidur.main", "--replica_config_device", device]
+            msg = (f"Vidur has no bundled network profile covering tensor-parallel degree {tp} for {device} "
+                  f"(checked {', '.join(_network_variants(vidur_dir, device)) or 'no profiles found'}); it can't "
+                  "simulate cross-GPU communication at this TP for real.")
+            return subprocess.CompletedProcess(args, 1, msg, "")
+        network_flags = ["--replica_config_network_device", network_device]
     args = [vidur_python, "-m", "vidur.main",
-            "--replica_config_device", device, "--replica_config_model_name", model,
+            "--replica_config_device", device, *network_flags,
+            "--replica_config_model_name", model,
             "--cluster_config_num_replicas", str(max(replicas, 1)),
             "--replica_config_tensor_parallel_size", str(max(tp, 1)), "--replica_config_num_pipeline_stages", "1",
             "--request_generator_config_type", "synthetic",
