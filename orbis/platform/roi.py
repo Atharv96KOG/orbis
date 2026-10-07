@@ -279,10 +279,26 @@ def _gate(session: Session, project_id: uuid.UUID) -> str | None:
     return f"ROI-assessed {label}: {result.get('reason', '')}"
 
 
+def save_assumptions(session: Session, store: ObjectStore, project: Project, user, body: dict[str, Any]):
+    """Validate `body` as the project's assumptions overrides and store it as the newest assumptions evidence,
+    retiring the others from new runs (runs that read them keep them). Returns (evidence row, Assumptions)."""
+    from orbis.platform.audit import user_actor
+    data = json.dumps(body, sort_keys=True).encode()
+    assumptions = load_assumptions(data)
+    row = evidence.store_evidence(session, store, project, EvidenceKind.ASSUMPTIONS, "assumptions.json", data,
+                                  actor=user_actor(user.id), created_by=user.id)
+    session.flush()
+    # What was just saved is the assumptions now: retire the others from new runs. Without this, saving an earlier
+    # set again would return its old row and the newest would still win.
+    for other in evidence.live(session, project.id, [EvidenceKind.ASSUMPTIONS]):
+        if other.id != row.id:
+            evidence.remove_evidence(session, project, other.id, actor=user_actor(user.id))
+    return row, assumptions
+
+
 # --- the API ------------------------------------------------------------------------------
 
 def register_routes(app: FastAPI, *, DB, CurrentUser, own_project, store: ObjectStore, **_: Any) -> None:
-    from orbis.platform.audit import user_actor
 
     @app.get("/api/projects/{project_id}/roi")
     def get_roi(project_id: uuid.UUID, user: CurrentUser, session: DB):
@@ -305,18 +321,9 @@ def register_routes(app: FastAPI, *, DB, CurrentUser, own_project, store: Object
     def put_assumptions(project_id: uuid.UUID, user: CurrentUser, session: DB,
                         body: Annotated[dict[str, Any], Body()]):
         project = own_project(session, user, project_id)
-        data = json.dumps(body, sort_keys=True).encode()
         try:
-            assumptions = load_assumptions(data)
+            row, assumptions = save_assumptions(session, store, project, user, body)
         except AssumptionsError as e:
             raise HTTPException(422, str(e)) from None
-        row = evidence.store_evidence(session, store, project, EvidenceKind.ASSUMPTIONS, "assumptions.json", data,
-                                      actor=user_actor(user.id), created_by=user.id)
-        session.flush()
-        # What was just saved is the assumptions now: retire the others from new runs (runs that read them keep
-        # them). Without this, saving an earlier set again would return its old row and the newest would still win.
-        for other in evidence.live(session, project.id, [EvidenceKind.ASSUMPTIONS]):
-            if other.id != row.id:
-                evidence.remove_evidence(session, project, other.id, actor=user_actor(user.id))
         session.commit()
         return {"evidence": evidence.evidence_json(row), "assumptions": assumptions.to_dict()}

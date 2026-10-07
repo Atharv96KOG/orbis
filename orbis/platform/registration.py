@@ -38,8 +38,10 @@ from sqlalchemy.orm import Session
 from orbis.catalog.gpus import SPECS, VIDUR_DEVICE_VRAM_GB, supports
 from orbis.catalog.open_models import MODELS
 from orbis.catalog.types import Acquisition, SnapshotKind
+from orbis.economics import constraints as limits
 from orbis.economics import throughput
 from orbis.economics.workload import HOURS_PER_MONTH
+from orbis.platform import constraints as panel
 from orbis.platform import measurement, pricing, roi, shortlist, stages
 from orbis.platform.models import DecisionLock, Project, Stage, StageRun
 from orbis.platform.objectstore import ObjectStore, run_key
@@ -133,7 +135,7 @@ def clean_config(config: dict | None) -> dict[str, Any]:
     return config
 
 
-def gpu_options(model_id: str) -> list[dict[str, Any]]:
+def gpu_options(model_id: str, allowed: limits.Constraints | None = None) -> list[dict[str, Any]]:
     """Every accelerator the person can choose, with what it offers for this model -- including, where it's real,
     whether Vidur (Stage 6) could actually simulate this model on it. The person still picks; nothing is
     auto-selected for them from this."""
@@ -145,7 +147,8 @@ def gpu_options(model_id: str) -> list[dict[str, Any]]:
                     "precisions": [p for p in throughput.BYTES_PER_WEIGHT if supports(gpu_id, p)],
                     "mem_bw_gbps": s.mem_bw_gbps, "interconnect": s.tp_interconnect,
                     "model_fits_one_gpu_bf16": bool(m and m.params_total_b * 2.0 < s.vram_gb * throughput.GPU_MEMORY_UTILIZATION),
-                    "vidur_ready": s.vidur_device is not None and s.vidur_device in vidur_devices})
+                    "vidur_ready": s.vidur_device is not None and s.vidur_device in vidur_devices,
+                    "allowed": True if allowed is None else allowed.gpu_allowed(gpu_id)})
     return out
 
 
@@ -163,7 +166,7 @@ TP_STEPS = (1, 2, 4, 8)
 
 
 def rank_configs(model_id: str, traffic: dict, assumptions: dict, offers: list, *, vidur_only: bool = False,
-                 limit: int = 1) -> list[dict[str, Any]]:
+                 limit: int = 1, allowed: limits.Constraints | None = None) -> list[dict[str, Any]]:
     """Up to `limit` GPU configurations that actually fit this model and meet your SLO, by the same roofline
     estimate every option on the shortlist is priced with -- preferring ones Vidur can really simulate when a few
     are otherwise tied on cost, or considering only those (`vidur_only`) when the point is to hand them to Vidur
@@ -184,6 +187,8 @@ def rank_configs(model_id: str, traffic: dict, assumptions: dict, offers: list, 
         vidur_ready = s.vidur_device in vidur_devices
         if vidur_only and not vidur_ready:
             continue
+        if allowed is not None and not allowed.gpu_allowed(gpu_id):
+            continue  # a GPU the customer doesn't allow is never offered, however cheap
         rate, who = _cheapest_rate(offers, gpu_id)
         if rate is None:
             continue
@@ -231,10 +236,92 @@ def rank_configs(model_id: str, traffic: dict, assumptions: dict, offers: list, 
     return out
 
 
-def recommend_config(model_id: str, traffic: dict, assumptions: dict, offers: list) -> dict[str, Any] | None:
+def recommend_config(model_id: str, traffic: dict, assumptions: dict, offers: list, *,
+                     allowed: limits.Constraints | None = None) -> dict[str, Any] | None:
     """The single cheapest fitting, SLO-meeting configuration -- see rank_configs."""
-    ranked = rank_configs(model_id, traffic, assumptions, offers, limit=1)
+    ranked = rank_configs(model_id, traffic, assumptions, offers, limit=1, allowed=allowed)
     return ranked[0] if ranked else None
+
+
+SUGGEST_POOL = 20  # how many fitting GPU configurations the suggestion weighs against the constraints
+
+
+def _e2e_ms(ttft_ms: float | None, tpot_ms: float | None, traffic: dict) -> float | None:
+    out_p50 = (traffic.get("output_tokens") or {}).get("p50")
+    return None if not (ttft_ms and tpot_ms and out_p50) else ttft_ms + out_p50 * tpot_ms
+
+
+def judge_pool(c: limits.Constraints, pool: dict[str, Any], *, ttft_ms: float | None, tpot_ms: float | None,
+               latency_basis: str) -> list[dict[str, Any]]:
+    """One configured pool against the constraints: its cost, its latency and its request capacity."""
+    return limits.check(
+        c, gpu=pool["gpu"], provider=pool.get("provider"), usd_per_month=pool.get("usd_per_month_always_on"),
+        ttft_ms=ttft_ms, tpot_ms=tpot_ms, capacity_rps=pool.get("capacity_rps"), latency_basis=latency_basis,
+        capacity_basis="replicas x the roofline's requests/s per replica (T0, not measured)",
+        cost_basis=pool.get("cost_basis") or "GPUs x price x 730 hours, always on, plus ops")
+
+
+def suggest(decision: dict, traffic: dict, assumptions: dict, offers: list, c: limits.Constraints
+            ) -> tuple[dict[str, Any] | None, dict[str, Any] | None]:
+    """(suggested configuration, None) or (None, why there is none): the configuration that meets every constraint
+    and is best by the customer's objective, among the SLO-fitting ones; never one that breaks a limit."""
+    ranked = rank_configs(decision["model"], traffic, assumptions, offers, limit=SUGGEST_POOL, allowed=c)
+    if not ranked:
+        return None, {"status": "refused", "reason": "no priced GPU you allow both fits this model and has a known "
+                      "rate in the locked snapshots", "nearest": None}
+    judged = []
+    for cand in ranked:
+        pool = custom_pool(decision, traffic, assumptions, {"gpu": cand["gpu"], "precision": cand["precision"],
+                                                            "gpus_per_replica": cand["gpus_per_replica"]}, offers)
+        checks = judge_pool(c, pool, ttft_ms=cand["ttft_ms"], tpot_ms=cand["tpot_ms"],
+                            latency_basis="the roofline estimate (T0), for one p95-length prompt, unqueued")
+        judged.append({"checks": checks, "usd_per_month": pool["usd_per_month_always_on"],
+                       "latency_ms": _e2e_ms(cand["ttft_ms"], cand["tpot_ms"], traffic), "cand": cand})
+    pick = limits.choose(judged, c.objective)
+    if pick["recommended_index"] is None:
+        near = pick["nearest"]
+        if near:
+            cand = judged[near["index"]]["cand"]
+            near = near | {"config": f"{cand['gpus_per_replica']}× {cand['gpu']} · {cand['precision']}"}
+        return None, {"status": "refused", "reason": pick["reason"], "nearest": near}
+    j = judged[pick["recommended_index"]]
+    return j["cand"] | {"constraints": {"checks": j["checks"], "verdict": limits.verdict(j["checks"]),
+                                        "objective": c.objective, "unverified": pick["unverified"]}}, None
+
+
+def cost_and_capacity(plan: dict[str, Any]) -> tuple[float | None, float | None]:
+    """(monthly cost, requests/s the planned replicas sustain at peak) of a hardware plan's active configuration."""
+    pools = plan.get("hardware") or []
+    cost = plan["cost"].get("usd_per_month_always_on") if plan.get("configured_by") \
+        else ((plan["cost"].get("usd_per_month") or {}).get("p50"))
+    cap = [p["peak_replicas"] * (p["serving"].get("requests_per_s_per_replica") or 0) if p.get("peak_replicas")
+           else None for p in pools]
+    return cost, (None if not cap or any(x is None for x in cap) else sum(cap))
+
+
+def evaluate_plan(plan: dict[str, Any], c: limits.Constraints, set_by: dict[str, str]) -> dict[str, Any]:
+    """The plan's active configuration against every constraint, with the constraints it was judged on."""
+    pools = plan.get("hardware") or []
+    if plan["path"] == "hardware" and pools:
+        configured = bool(plan.get("configured_by"))
+        usd, capacity = cost_and_capacity(plan)
+        off = next((p for p in pools if not c.gpu_allowed(p["gpu"])), pools[0])
+        bad = next((p for p in pools if not c.provider_allowed(p["provider"])), pools[0])
+        lat = plan["latency"]
+        checks = limits.check(
+            c, gpu=off["gpu"], provider=bad["provider"], usd_per_month=usd, ttft_ms=lat.get("ttft_p95_ms"),
+            tpot_ms=lat.get("tpot_ms"), capacity_rps=capacity, latency_basis=lat.get("source") or "",
+            capacity_basis="replicas at peak x the roofline's requests/s per replica (T0, not measured)",
+            cost_basis="the shortlist's p50 monthly cost" if not configured else
+            "GPUs x price x 730 hours, always on, plus ops")
+    else:  # a managed endpoint: no GPU, and latency is what the probe will measure
+        usd = (plan["cost"]["usd_per_month"] or {}).get("p50")
+        checks = limits.check(c, usd_per_month=usd, cost_basis="the shortlist's p50 monthly cost",
+                              provider=plan["selected"].get("provider"),
+                              latency_basis="measured by the probe, not yet known")
+        checks = [r for r in checks if r["constraint"] != "allowed_gpus"]
+    return {"applied": c.to_dict(), "set_by": set_by, "checks": checks, "verdict": limits.verdict(checks),
+            "basis": "every figure here is the T0 roofline estimate; nothing has been measured"}
 
 
 def custom_pool(decision: dict, traffic: dict, assumptions: dict, config: dict, offers: list) -> dict[str, Any]:
@@ -419,9 +506,14 @@ def _locked(session: Session, store: ObjectStore, project: Project) -> tuple[dic
     return decision, group, record.get("assumptions") or {}, record, datetime.now(UTC)
 
 
-def plan_for(session: Session, store: ObjectStore, project: Project, config: dict | None = None) -> dict[str, Any]:
-    """The plan for the current lock; with `config`, for the person's own GPU configuration instead of the locked one."""
+def plan_for(session: Session, store: ObjectStore, project: Project, config: dict | None = None, *,
+             run: StageRun | None = None) -> dict[str, Any]:
+    """The plan for the current lock; with `config`, for the person's own GPU configuration instead of the locked one.
+    Held to the customer's constraints: those pinned to `run` when it is one, else as they are now."""
     decision, group, assumptions, record, now = _locked(session, store, project)
+    c, set_by = (panel.effective_for_run(session, store, run, assumptions) if run
+                 else panel.effective(session, store, project, assumptions))
+    assumptions = panel.apply_to_assumptions(assumptions, c)
     config = clean_config(config)
     if config and decision["kind"] == "managed_endpoint":
         raise ValueError("the locked option is a managed endpoint: there is no GPU to configure")
@@ -429,8 +521,10 @@ def plan_for(session: Session, store: ObjectStore, project: Project, config: dic
         if config or decision["kind"] != "managed_endpoint" else []
     plan = build_plan(decision, group, assumptions, record, now, config, offers)
     if plan["path"] == "hardware":
-        plan["gpu_options"] = gpu_options(decision["model"])
-        plan["suggested_config"] = recommend_config(decision["model"], group.get("traffic") or {}, assumptions, offers)
+        plan["gpu_options"] = gpu_options(decision["model"], c)
+        plan["suggested_config"], plan["suggestion_refusal"] = suggest(
+            decision, group.get("traffic") or {}, assumptions, c.offers(offers), c)
+    plan["constraints"] = evaluate_plan(plan, c, set_by)
     return roi.clean(plan)
 
 
@@ -468,14 +562,14 @@ def _prepare(session: Session, project: Project, commit_sha: str | None,
         clean_config(params.get("config"))
     except ValueError as e:
         raise stages.StageNotReady(str(e)) from None
-    return commit_sha, list(run.snapshot_ids)
+    return commit_sha, panel.pin(session, project, list(run.snapshot_ids))
 
 
 @stages.executor(Stage.REGISTERED)
 def _register(ctx: stages.StageContext) -> stages.StageResult:
     store = _config["store"] if ctx.store is None else ctx.store
     now = datetime.now(UTC)
-    plan = plan_for(ctx.session, store, ctx.project, (ctx.run.params or {}).get("config"))
+    plan = plan_for(ctx.session, store, ctx.project, (ctx.run.params or {}).get("config"), run=ctx.run)
     key = run_key(ctx.project.id, ctx.run.id, REGISTRATION)
     store.put(key, roi.dump(plan))
     sel = plan["selected"]

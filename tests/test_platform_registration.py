@@ -165,5 +165,6 @@ def test_plan_for_hardware_carries_the_suggestion(monkeypatch):
         return hardware_decision(), GROUP | {"traffic": GROUP["traffic"] | TRAFFIC_MEANS}, ASSUMPTIONS, LOCK, NOW
     monkeypatch.setattr(reg, "_locked", fake_locked)
     monkeypatch.setattr(reg.pricing, "load", lambda *a, **k: [offer("L40S-48GB", 1.0)])
+    monkeypatch.setattr(reg.panel, "effective", lambda s, st, p, a: reg.panel._overlay(a, None))
     plan = reg.plan_for(None, None, None)
     assert plan["suggested_config"] is not None and plan["suggested_config"]["gpu"] == "L40S-48GB"

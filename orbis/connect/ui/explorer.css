@@ -1294,3 +1294,11 @@ details.bill.more[open] > summary { color: var(--ink-2); }
 .fl-tick { font-size: 10.5px; fill: var(--ink-3); }
 .fl-list { display: flex; flex-direction: column; gap: 6px; margin: 10px 0 0; padding-left: 18px; font-size: 13px; color: var(--ink-2); }
 .verdict.active { border-left-color: var(--accent-text); }
+
+/* the constraints panel (Stages 5 and 6) */
+.constraints-panel .rt-controls { margin: 8px 0; }
+.constraints-panel .chips { display: flex; flex-wrap: wrap; gap: 8px; padding: 8px 0; }
+.constraints-panel .chip { display: inline-flex; align-items: center; gap: 4px; font-size: 12px; color: var(--ink-2); }
+.constraint-checks { margin: 10px 0; }
+.constraint-checks .result-title { margin: 0 0 6px; font-size: 13px; }
+.pill.active { color: var(--ink); }

@@ -51,6 +51,8 @@ from sqlalchemy.orm import Session
 from orbis.catalog.gpus import SPECS, spec
 from orbis.catalog.open_models import MODELS
 from orbis.catalog.types import SnapshotKind
+from orbis.economics import constraints as limits
+from orbis.platform import constraints as panel
 from orbis.platform import pricing, registration, roi, stages
 from orbis.platform.models import Project, Stage
 from orbis.platform.objectstore import ObjectStore, run_key
@@ -375,7 +377,24 @@ def _run_one(vidur_dir: str, vidur_python: str, *, vidur_model: str, vidur_devic
            "source": SOURCE, "caveat": CAVEAT}
 
 
-def simulate(decision: dict, group: dict, now: datetime, ctx_event=lambda msg: None) -> dict[str, Any]:
+def _constraint_block(c: limits.Constraints, set_by: dict | None, checks: list[dict]) -> dict[str, Any]:
+    return {"applied": c.to_dict(), "set_by": set_by or {}, "checks": checks, "verdict": limits.verdict(checks)}
+
+
+def _sim_checks(c: limits.Constraints, *, gpu: str | None, provider: str | None, usd: float | None,
+                results: dict, capacity_rps: float | None) -> list[dict[str, Any]]:
+    """One simulated configuration against the constraints. Latency is Vidur's own p90; the request capacity is the
+    registered plan's roofline figure, because Vidur's `throughput` is the load it was offered, not a limit."""
+    ttft, tpot = results.get("ttft_ms"), results.get("tpot_ms")
+    return limits.check(c, gpu=gpu, provider=provider, usd_per_month=usd, ttft_ms=ttft["p90"] if ttft else None,
+                        tpot_ms=tpot["p90"] if tpot else None, capacity_rps=capacity_rps,
+                        latency_basis="Vidur's simulated p90: worse than 90% of the requests it simulated",
+                        capacity_basis="replicas at peak x the roofline's requests/s per replica (T0, not measured)",
+                        cost_basis="GPUs x price x 730 hours, always on, plus ops")
+
+
+def simulate(decision: dict, group: dict, now: datetime, ctx_event=lambda msg: None,
+             c: limits.Constraints | None = None, set_by: dict | None = None) -> dict[str, Any]:
     """The Stage 6 result for a locked decision: {"available": False, "reason": ...} when Vidur can't honestly
     answer for it (checked without spawning anything), else the parsed simulation with its pipeline log."""
     base = {"generated_at": now.isoformat(), "mode": "single", "candidate_id": decision.get("id"),
@@ -391,8 +410,13 @@ def simulate(decision: dict, group: dict, now: datetime, ctx_event=lambda msg: N
                   seed_key=decision.get("id", ""), ctx_event=ctx_event)
     if not run["ok"]:
         return base | {"available": False, "reason": run["reason"]}
-    return (base | {"available": True} | {k: v for k, v in run.items() if k != "ok"}
+    out = (base | {"available": True} | {k: v for k, v in run.items() if k != "ok"}
            | {"compared_to": _vs_suggestion(hw, group.get("suggested_config"))})
+    if c is not None:
+        checks = _sim_checks(c, gpu=hw.get("gpu"), provider=hw.get("provider"), usd=group.get("usd_per_month"),
+                             results=run["results"], capacity_rps=group.get("capacity_rps"))
+        out["constraints"] = _constraint_block(c, set_by, checks)
+    return out
 
 
 def _vs_suggestion(hw: dict, suggested: dict | None) -> dict[str, Any] | None:
@@ -416,16 +440,19 @@ MAX_COMPARE_CANDIDATES = 20  # a hard ceiling: each candidate that's a new (mode
 
 
 def compare(decision: dict, group: dict, assumptions: dict, offers: list, now: datetime,
-           ctx_event=lambda msg: None, limit: int = DEFAULT_COMPARE_CANDIDATES) -> dict[str, Any]:
+           ctx_event=lambda msg: None, limit: int = DEFAULT_COMPARE_CANDIDATES,
+           c: limits.Constraints | None = None, set_by: dict | None = None) -> dict[str, Any]:
     """Generate up to `limit` candidate configurations for this model -- the cheapest, SLO-feasible ones Vidur can
     honestly simulate (orbis.platform.registration.rank_configs) -- run every one through real Vidur, and recommend
-    the cheapest that really meets your SLO on Vidur's own numbers, not the roofline guess.
+    the best one that meets every one of the customer's constraints on Vidur's own numbers, not the roofline guess.
 
-    Generate candidates -> Vidur evaluates each -> real TTFT/TPOT/E2E/throughput per candidate -> ranked by cost
-    among those that meet the SLO -> a recommendation, not an auto-applied choice. A candidate that's a new (model,
-    GPU) pair Vidur hasn't seen costs real CPU minutes to train; one that only varies precision or TP on a GPU
-    already warmed by an earlier candidate in the same run costs seconds -- reusing the warm cache, nothing special
-    done here."""
+    Generate candidates -> Vidur evaluates each -> real TTFT/TPOT/E2E/throughput per candidate -> each judged against
+    the constraints (budget, SLOs, throughput, allowed GPUs and providers) -> the best by the customer's objective
+    among those that hold. When none holds, nothing is recommended: the answer is a refusal that names the nearest
+    candidate and what would let it pass. A candidate that's a new (model, GPU) pair Vidur hasn't seen costs real CPU
+    minutes to train; one that only varies precision or TP on a GPU already warmed by an earlier candidate in the
+    same run costs seconds -- reusing the warm cache, nothing special done here."""
+    c = c or limits.Constraints.from_dict(assumptions)
     limit = max(1, min(int(limit), MAX_COMPARE_CANDIDATES))
     base = {"generated_at": now.isoformat(), "mode": "compare", "candidate_id": decision.get("id"),
             "model": decision.get("model"), "limit": limit, "workload": group.get("workload")}
@@ -444,40 +471,60 @@ def compare(decision: dict, group: dict, assumptions: dict, offers: list, now: d
     traffic = group.get("traffic") or {}
     if not traffic.get("mean_rps"):
         return base | {"available": False, "reason": "no measured traffic rate to compare configurations against"}
+    offers = c.offers(offers)  # only the providers and GPUs the customer allows are priced from
     candidates = registration.rank_configs(decision["model"], traffic, assumptions, offers, vidur_only=True,
-                                           limit=limit)
+                                           limit=limit, allowed=c)
     if not candidates:
         return base | {"available": False,
-                       "reason": f"no priced, Vidur-ready GPU fits {decision['model']}'s weights at any precision"}
-    slo = {"ttft_ms": assumptions.get("slo_ttft_ms"), "tpot_ms": assumptions.get("slo_tpot_ms")}
+                       "reason": f"no priced, Vidur-ready GPU you allow fits {decision['model']}'s weights at any precision"}
     results = []
+    judged = []  # (index into results, the entry the constraints are judged on)
     for i, cand in enumerate(candidates, 1):
         config = {"gpu": cand["gpu"], "precision": cand["precision"], "gpus_per_replica": cand["gpus_per_replica"]}
         ctx_event(f"candidate {i} of {len(candidates)}: {cand['gpus_per_replica']}x {cand['gpu']} {cand['precision']}")
         pool = registration.custom_pool(decision, traffic, assumptions, config, offers)
         run = _run_one(vidur_dir, vidur_python, vidur_model=m.vidur_profile["id"], vidur_device=spec(cand["gpu"]).vidur_device,
                        tp=cand["gpus_per_replica"], replicas=pool["peak_replicas"] or 1, traffic=traffic,
-                       slo=slo, seed_key=f"{decision.get('id', '')}-{i}", ctx_event=ctx_event)
+                       slo={"ttft_ms": c.slo_ttft_ms, "tpot_ms": c.slo_tpot_ms}, seed_key=f"{decision.get('id', '')}-{i}",
+                       ctx_event=ctx_event)
         entry = {"gpu": cand["gpu"], "precision": cand["precision"], "gpus_per_replica": cand["gpus_per_replica"],
                  "replicas": pool["peak_replicas"], "usd_per_month": pool["usd_per_month_always_on"],
+                 "provider": pool.get("provider"),
                  "roofline": {"ttft_ms": cand["ttft_ms"], "tpot_ms": cand["tpot_ms"], "meets_slo": cand["meets_slo"]}}
         if run["ok"]:
+            checks = _sim_checks(c, gpu=cand["gpu"], provider=pool.get("provider"), usd=pool["usd_per_month_always_on"],
+                                 results=run["results"], capacity_rps=pool.get("capacity_rps"))
+            e2e = run["results"].get("e2e_s")
             entry |= {"available": True, "results": run["results"], "slo": run["slo"],
-                     "capacity_note": run["capacity_note"]}
+                      "capacity_note": run["capacity_note"], "checks": checks, "verdict": limits.verdict(checks)}
+            judged.append((len(results), {"checks": checks, "usd_per_month": pool["usd_per_month_always_on"],
+                                          "latency_ms": e2e["p90"] * 1000 if e2e else None}))
         else:
             entry |= {"available": False, "reason": run["reason"]}
         results.append(entry)
-    priced = [r for r in results if r["available"] and r["usd_per_month"] is not None]
-    feasible = [r for r in priced if not r["slo"] or r["slo"]["meets_slo"] is not False]
-    pool_to_rank = feasible or priced
-    recommended = min(pool_to_rank, key=lambda r: r["usd_per_month"]) if pool_to_rank else None
-    for r in results:
-        r["recommended"] = r is recommended
-    return base | {"available": True, "candidates": results,
-                   "recommended_index": results.index(recommended) if recommended else None,
-                   "source": SOURCE, "caveat": CAVEAT,
-                   "ranking_basis": ("cheapest candidate that meets your SLO on Vidur's own simulated p90; if none "
-                                     "of the simulated candidates meet it, the cheapest one simulated at all")}
+    pick = limits.choose([j for _, j in judged], c.objective)
+    recommended = judged[pick["recommended_index"]][0] if pick["recommended_index"] is not None else None
+    for i, r in enumerate(results):
+        r["recommended"] = i == recommended
+    refusal = None
+    if judged and recommended is None:
+        near = pick["nearest"]
+        if near:
+            n = results[judged[near["index"]][0]]
+            near = near | {"index": judged[near["index"]][0],
+                           "config": f"{n['gpus_per_replica']}× {n['gpu']} · {n['precision']}"}
+        refusal = {"status": "REFUSED", "reason": pick["reason"], "nearest": near}
+    elif not judged:
+        refusal = {"status": "REFUSED", "reason": "no candidate could be simulated, so none could be judged",
+                   "nearest": None}
+    objective_word = {"cost": "cheapest", "latency": "fastest end to end (Vidur's p90)"}[c.objective]
+    return base | {"available": True, "candidates": results, "recommended_index": recommended,
+                   "constraints": {"applied": c.to_dict(), "set_by": set_by or {}, "objective": c.objective,
+                                   "status": "refused" if refusal else pick["status"],
+                                   "unverified": pick.get("unverified") or []},
+                   "refusal": refusal, "source": SOURCE, "caveat": CAVEAT,
+                   "ranking_basis": (f"the {objective_word} candidate that meets every one of your constraints, "
+                                     "judged on Vidur's simulated p90; if none does, nothing is recommended")}
 
 
 # --- what Stage 5 actually registered, not a fresh re-derivation from the lock -------------
@@ -489,8 +536,10 @@ def _from_registration(plan: dict) -> tuple[dict, dict]:
     sel = plan["selected"]
     decision = {"id": sel["candidate_id"], "kind": sel["kind"], "model": sel["model"], "provider": sel["provider"],
                "acquisition": sel["acquisition"], "hardware": plan.get("hardware") or []}
+    usd, capacity = registration.cost_and_capacity(plan) if plan.get("path") == "hardware" else (None, None)
     return decision, {"workload": sel.get("workload"), "traffic": plan.get("traffic") or {}, "slo": plan.get("slo"),
-                      "suggested_config": plan.get("suggested_config")}
+                      "suggested_config": plan.get("suggested_config"), "usd_per_month": usd,
+                      "capacity_rps": capacity}
 
 
 def _registered(session: Session, store: ObjectStore, project: Project) -> tuple[dict, dict]:
@@ -521,6 +570,8 @@ def _prepare(session: Session, project: Project, commit_sha: str | None,
         raise stages.StageNotReady("run Registered first: Simulated picks up its plan")
     if not _config["vidur_dir"] or not _config["vidur_python"]:
         raise stages.StageNotReady("Vidur isn't set up: set ORBIS_VIDUR_DIR and ORBIS_VIDUR_PYTHON")
+    # Simulated is judged against the constraints the Registered run pinned (they are edited in Stage 5 only), not
+    # whatever has been saved since: a changed limit takes effect by running Registered again, which stales this.
     return commit_sha, list(run.snapshot_ids)
 
 
@@ -530,15 +581,22 @@ def _simulate(ctx: stages.StageContext) -> stages.StageResult:
     now = datetime.now(UTC)
     params = ctx.run.params or {}
     mode = str(params.get("mode") or "single")
+    locked = registration._locked(ctx.session, store, ctx.project)[2]
+    c, set_by = panel.effective_for_run(ctx.session, store, ctx.run, locked)  # inherited from the Registered run
+    ctx.job.event("constraints: " + (", ".join(f"{k}={v}" for k, v in c.to_dict().items() if v not in (None, [], ()))
+                                     or "none set"))
     if mode == "compare":
         limit = params.get("limit", DEFAULT_COMPARE_CANDIDATES)
         decision, group, assumptions, offers = _compare_inputs(ctx.session, store, ctx.project)
+        assumptions = panel.apply_to_assumptions(assumptions, c)
         ctx.job.event(f"comparing up to {limit} configurations for {decision.get('model')}")
-        result = compare(decision, group, assumptions, offers, now, ctx_event=ctx.job.event, limit=limit)
+        result = compare(decision, group, assumptions, offers, now, ctx_event=ctx.job.event, limit=limit,
+                         c=c, set_by=set_by)
     else:
         decision, group = _registered(ctx.session, store, ctx.project)
+        group = group | {"slo": {"ttft_ms": c.slo_ttft_ms, "tpot_ms": c.slo_tpot_ms}}
         ctx.job.event(f"registered decision: {decision.get('model')} on {decision.get('provider')}")
-        result = simulate(decision, group, now, ctx_event=ctx.job.event)
+        result = simulate(decision, group, now, ctx_event=ctx.job.event, c=c, set_by=set_by)
     key = run_key(ctx.project.id, ctx.run.id, SIMULATION)
     store.put(key, roi.dump(result))
     headline: dict[str, Value] = {}
@@ -546,6 +604,8 @@ def _simulate(ctx: stages.StageContext) -> stages.StageResult:
         ctx.job.event(f"not simulated: {result['reason']}")
     elif mode == "compare":
         rec = result["candidates"][result["recommended_index"]] if result["recommended_index"] is not None else None
+        if rec is None and result.get("refusal"):
+            ctx.job.event(f"REFUSED: {result['refusal']['reason']}")
         if rec:
             ctx.job.event(f"recommended: {rec['gpus_per_replica']}x {rec['gpu']} {rec['precision']}, "
                           f"{rec['usd_per_month']}/month" if rec["usd_per_month"] else "recommended candidate found")

@@ -45,6 +45,7 @@ from sqlalchemy.orm import Session
 from orbis.connect import explorer
 from orbis.platform import (
     auth,
+    constraints,
     credentials,
     discovery,
     evidence,
@@ -383,7 +384,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         return Response(status_code=204)
 
     discovery.register_routes(app, DB=DB, CurrentUser=CurrentUser, own_project=own_project, store=store)
-    for phase in (evidence, *PHASE_MODULES):
+    for phase in (evidence, constraints, *PHASE_MODULES):
         phase.register_routes(app, DB=DB, CurrentUser=CurrentUser, own_project=own_project, store=store,
                               settings=settings)
 

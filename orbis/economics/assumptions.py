@@ -84,6 +84,9 @@ class Assumptions:
     excluded_providers: tuple[str, ...] = ()
     allowed_regions: tuple[str, ...] = ()  # empty: any
     max_budget_usd_per_month: float | None = None
+    min_throughput_rps: float | None = None  # the service must sustain at least this many requests/s (Stages 5-6)
+    allowed_gpus: tuple[str, ...] = ()  # GPU ids Stages 5-6 may use; empty: any
+    objective: str = "cost"  # how Stage 6 picks among candidates that meet every constraint: cost | latency
     max_price_age_days: int = 7
     # data handling the customer requires of any option (Stage 4 filters on it; unknown terms are flagged, not hidden)
     require_no_training: bool = True  # the provider mustn't train on prompts or outputs
@@ -132,7 +135,8 @@ class AssumptionsError(ValueError):
 
 QUALITY_FOCI = ("overall", "coding", "hard_prompts", "instruction_following", "math", "longer_query", "multi_turn",
                "creative_writing", "expert", "non_english")
-NULLABLE = {"max_budget_usd_per_month": float, "max_retention_days": int, "min_quality_win_rate": float}
+OBJECTIVES = ("cost", "latency")
+NULLABLE = {"max_budget_usd_per_month": float, "min_throughput_rps": float, "max_retention_days": int, "min_quality_win_rate": float}
 
 
 def load_assumptions(data: bytes | None, *, source: str = "assumptions evidence",
@@ -168,6 +172,11 @@ def load_assumptions(data: bytes | None, *, source: str = "assumptions evidence"
                 if not isinstance(value, list):
                     raise TypeError("must be a list, e.g. [\"aws\"]")  # a bare string would split into letters
                 changes[name] = tuple(str(v) for v in value)
+                if name == "allowed_gpus":
+                    from orbis.catalog.gpus import SPECS
+                    unknown = [v for v in changes[name] if v not in SPECS]
+                    if unknown:
+                        raise ValueError(f"unknown GPUs {unknown}; known: {', '.join(sorted(SPECS))}")
                 if name == "quality_capabilities":
                     from orbis.catalog.benchmarks import TAGS
                     unknown = [v for v in changes[name] if v not in TAGS]
@@ -181,12 +190,19 @@ def load_assumptions(data: bytes | None, *, source: str = "assumptions evidence"
                 changes[name] = str(value)
                 if name == "quality_focus" and changes[name] not in QUALITY_FOCI:
                     raise ValueError(f"must be one of {', '.join(QUALITY_FOCI)}")
+                if name == "objective" and changes[name] not in OBJECTIVES:
+                    raise ValueError(f"must be one of {', '.join(OBJECTIVES)}")
             elif name in NULLABLE:
                 changes[name] = None if value is None else NULLABLE[name](value)
+                if name in ("max_budget_usd_per_month", "min_throughput_rps") and changes[name] is not None \
+                        and changes[name] <= 0:
+                    raise ValueError("must be positive (or null for no limit)")
             elif isinstance(current, int):
                 changes[name] = int(value)
             else:
                 changes[name] = float(value)
+                if name in ("slo_ttft_ms", "slo_tpot_ms") and changes[name] <= 0:
+                    raise ValueError("must be positive")
         except (TypeError, ValueError, KeyError) as e:
             raise AssumptionsError(f"assumption {name!r}: {e}") from None
     return replace(base, **changes, overridden=frozenset(changes), source=source,
