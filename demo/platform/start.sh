@@ -2,7 +2,10 @@
 # Orbis platform demo: Stages 1-4 end to end on a fixture repo, with live prices.
 #
 #   demo/platform/start.sh chatbot   port 8008: a chat app; egress logs, a cost allocation, a 30-day usage export
-#   demo/platform/start.sh agent     port 8009: a tool-calling agent + structured extraction + embeddings (usage detection)
+#   demo/platform/start.sh agent     port 8009: a tool-calling agent + structured extraction + embeddings (usage detection);
+#                                    a hosted endpoint is the answer, so Phases 5-6 take the endpoint path
+#   demo/platform/start.sh pipeline  port 8010: a steady, high-volume claims pipeline whose data must stay in the
+#                                    customer's own cloud account: ready for its own GPUs, so Phases 5-6 size them
 #
 # State (database, object store, a local credential key) lives in orbis-data/demo-<name>/, which git ignores.
 # The first run loads live prices (network) and runs every stage; later runs just restart the server.
@@ -13,8 +16,9 @@ HERE="$(cd "$(dirname "$0")" && pwd)"; R="$(cd "$HERE/../.." && pwd)"; cd "$R"
 case "$NAME" in
   chatbot) PORT=8008; SERVICE=chatbot; LOCK=any; REPO="$R/tests/fixtures/detect/py-openai-chatbot/repo"
            EVIDENCE="--evidence egress_logs=$HERE/chatbot/egress.jsonl --evidence cost_allocation=$HERE/chatbot/allocation.json" ;;
-  agent)   PORT=8009; SERVICE=support-agent; LOCK=self_host; REPO="$HERE/agent/repo"; EVIDENCE="" ;;
-  *) echo "usage: $0 chatbot|agent"; exit 2 ;;
+  agent)   PORT=8009; SERVICE=support-agent; LOCK=recommended; REPO="$HERE/agent/repo"; EVIDENCE="" ;;
+  pipeline) PORT=8010; SERVICE=claims-pipeline; LOCK=recommended; REPO="$HERE/pipeline/repo"; EVIDENCE="" ;;
+  *) echo "usage: $0 chatbot|agent|pipeline"; exit 2 ;;
 esac
 IN="$HERE/$NAME"; D="$R/orbis-data/demo-$NAME"; mkdir -p "$D"
 export PATH="$R/.venv/bin:$PATH" ORBIS_DATABASE_URL="sqlite:///$D/orbis.db" ORBIS_OBJECT_STORE="$D/objects"
@@ -34,7 +38,8 @@ chmod 600 "$D/credential.key"; export ORBIS_CREDENTIAL_KEYS="$(cat "$D/credentia
 pkill -f "orbis.serve --config $D/config.yaml" 2>/dev/null || true
 i=0; while pgrep -f "orbis.serve --config $D/config.yaml" > /dev/null; do  # the old server must be gone, not just quiet
   i=$((i+1)); [ $i -gt 30 ] && { echo "the old server won't stop"; exit 1; }; sleep 1; done
-if curl -s -o /dev/null --max-time 1 "http://127.0.0.1:$PORT/"; then echo "port $PORT is held by something else; stop it first"; exit 1; fi
+i=0; while lsof -nP -iTCP:"$PORT" -sTCP:LISTEN > /dev/null 2>&1; do  # the old socket must be released too
+  i=$((i+1)); [ $i -gt 15 ] && { echo "port $PORT is held by something else; stop it first"; exit 1; }; sleep 1; done
 # shellcheck disable=SC2086  # EVIDENCE is a list of flags
 nohup python -m orbis.serve --config "$D/config.yaml" --name "$SERVICE" --port "$PORT" $EVIDENCE > "$D/serve.log" 2>&1 &
 SERVER=$!; B="http://127.0.0.1:$PORT"
@@ -49,6 +54,11 @@ if [ "$(status simulated)" != "complete" ]; then
   echo "  prices loaded"
   curl -s -X PUT "$B/api/projects/$P/evidence/usage_export?name=usage.csv" --data-binary @"$IN/usage.csv" > /dev/null
   # per-request token counts, so request sizes are measured (routing needs them); SYNTHETIC sample, see the generator
+  # demos whose synthetic gateway log is too big to commit write it into their data folder first
+  [ -f "$IN/make_demo_data.py" ] && python "$IN/make_demo_data.py" "$D" > /dev/null
+  [ -f "$D/gateway-sample.SYNTHETIC.jsonl" ] && curl -s -X PUT "$B/api/projects/$P/evidence/gateway_logs?name=gateway-sample.SYNTHETIC.jsonl" --data-binary @"$D/gateway-sample.SYNTHETIC.jsonl" > /dev/null
+  # the customer's answers (e.g. data must stay in their own account), as an assumptions file
+  [ -f "$IN/assumptions.json" ] && curl -s -X PUT "$B/api/projects/$P/evidence/assumptions?name=assumptions.json" --data-binary @"$IN/assumptions.json" > /dev/null
   [ -f "$IN/gateway-sample.SYNTHETIC.jsonl" ] && curl -s -X PUT "$B/api/projects/$P/evidence/gateway_logs?name=gateway-sample.SYNTHETIC.jsonl" --data-binary @"$IN/gateway-sample.SYNTHETIC.jsonl" > /dev/null
   run() {
     body='{}'; [ -n "$2" ] && body="$2"
@@ -67,7 +77,12 @@ import json, os, sys
 groups = json.load(sys.stdin)['shortlist']['groups']
 api = {g['workload']: g['candidates'][0]['cost_usd_per_month']['total']['p50'] for g in groups}
 cands = [c | {'w': g['workload']} for g in groups for c in g['candidates'] if c['kind'] != 'frontier_api']
-if os.environ['LOCK'] == 'self_host':
+if os.environ['LOCK'] == 'recommended':  # what Phase 4 recommends for the biggest bill
+    g = max(groups, key=lambda g: api[g['workload']])
+    rec = (g.get('recommendation') or {}).get('candidate_id')
+    picked = [c for c in cands if c['id'] == rec and c['kind'] != 'frontier_api']
+    cands = picked + [c for c in cands if c not in picked]
+elif os.environ['LOCK'] == 'self_host':
     rank = lambda c: (c['kind'] != 'self_host', -api[c['w']], len(c['hardware']) != 1,
                       c['acquisition'] not in ('buy', 'reserved_1y', 'reserved_3y'), c['cost_usd_per_month']['total']['p50'])
     cands = sorted(cands, key=rank)

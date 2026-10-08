@@ -1312,3 +1312,16 @@ details.bill.more[open] > summary { color: var(--ink-2); }
 .step-done { opacity: .7; }
 .alert-critical { border-left: 3px solid var(--critical); }
 .alert-warn { border-left: 3px solid var(--warn); }
+
+/* hosted vs your own GPUs */
+.cost-chart { width: 100%; max-width: 640px; height: auto; display: block; margin-block: 12px 4px; }
+.cost-chart .grid { stroke: var(--line, rgba(127,127,127,.25)); stroke-width: 1; }
+.cost-chart .today { stroke: currentColor; stroke-dasharray: 3 4; opacity: .5; }
+.cost-chart .axis { font-size: 11px; fill: currentColor; opacity: .7; }
+.cost-chart .line-hosted { stroke: #3fa37a; stroke-width: 2.5; }
+.cost-chart .line-own { stroke: #e5633f; stroke-width: 2.5; }
+.chart-legend { display: flex; gap: 18px; font-size: 12px; opacity: .85; margin-bottom: 8px; }
+.chart-legend .key-hosted::before, .chart-legend .key-own::before { content: ""; display: inline-block; width: 14px; height: 3px; margin-right: 6px; vertical-align: middle; }
+.chart-legend .key-hosted::before { background: #3fa37a; }
+.chart-legend .key-own::before { background: #e5633f; }
+.check-row { display: flex; gap: 10px; align-items: baseline; padding-block: 6px; cursor: pointer; }

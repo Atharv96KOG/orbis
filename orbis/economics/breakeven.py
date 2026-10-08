@@ -166,7 +166,10 @@ def _self_host_alternatives(w: Workload, model_configs: list[Config], best: dict
 def _managed_alternatives(w: Workload, models: list[str], endpoints: list[EndpointOffer], a: Assumptions,
                           d: Draws, plan_: usage_rules.UsagePlan | None = None) -> list[Alternative]:
     from orbis.catalog.open_models import MODELS
+    from orbis.economics.own_gpus import hosting_requirements
     from orbis.economics.shortlist import _dedupe_endpoints
+    if hosting_requirements(a):  # the customer ruled hosted endpoints out: where the model may run
+        return []
     fits = [e for e in endpoints if e.model in models  # the same filters Stage 4 applies
             and (plan_ is None or usage_rules.allows_endpoint(plan_, e, MODELS[e.model]) is not False)]
     acceptable = [e for e in _dedupe_endpoints(fits)
@@ -379,6 +382,8 @@ def assess(w: Workload, frontier_model: str | None, price: ReconciledPrice | Non
     if not np.isfinite(api.total).any():
         return unassessable("insufficient_evidence", f"no price for {frontier_model}: " + "; ".join(api.basis),
                             "add the contracted rate for this model, or refresh the price catalogs")
+    if a.data_in_own_account:  # your own hardware, or GPUs in your own hyperscaler account: no third-party clouds
+        offers = [o for o in offers if o.vendor_kind.value in ("hyperscaler", "buy")]
     best_offers = cheapest_offers(offers, a)
     gpus = {g for (_, g, _) in best_offers}
     alternatives: list[Alternative] = []

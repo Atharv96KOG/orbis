@@ -46,7 +46,7 @@ from orbis.catalog.gpus import spec
 from orbis.catalog.names import normalize_model
 from orbis.catalog.open_models import MODELS, candidates_for
 from orbis.catalog.types import Acquisition, EndpointOffer, GpuOffer, ReconciledPrice
-from orbis.economics import flips, router
+from orbis.economics import flips, own_gpus, router
 from orbis.economics import usage as usage_rules
 from orbis.economics.allocation import allocate
 from orbis.economics.assumptions import Assumptions
@@ -241,6 +241,7 @@ def build(w: Workload, frontier_model: str | None, price: ReconciledPrice | None
         len({(e.provider, e.model) for e in usable})
     if dropped:
         notes.append(f"{dropped} hosted endpoints left out: they don't support {', '.join(usage.needs)}")
+    required = own_gpus.hosting_requirements(a)
     for e in _dedupe_endpoints(usable):
         rows = [_price_row(f"{e.model} {k}", v, "USD/Mtok", e.source, e.snapshot_id, e.retrieved_at.isoformat(), now,
                            a.max_price_age_days) for k, v in (("input", e.input_usd_per_mtok),
@@ -319,7 +320,32 @@ def build(w: Workload, frontier_model: str | None, price: ReconciledPrice | None
         if over:
             notes.append(f"{len(over)} options over the ${a.max_budget_usd_per_month:,.0f}/month budget were dropped")
         pool = [c for c in pool if c.p50 <= a.max_budget_usd_per_month]
+    # where the model may run: hosted endpoints (and, for data that must stay in your account, third-party GPU
+    # clouds) are left off the list, but still priced, so the requirement's own cost can be shown
+    excluded: list[Candidate] = []
+    if required:
+        def allowed_here(c: Candidate) -> bool:
+            if c.kind == "managed_endpoint":
+                return False
+            return not (a.data_in_own_account and c.kind == "self_host" and c.acquisition != "buy" and c.cloud is None)
+        excluded = [c for c in pool if c.kind != "frontier_api" and not allowed_here(c)]
+        pool = [c for c in pool if c.kind == "frontier_api" or allowed_here(c)]
+        if excluded:
+            notes.append(f"{len(excluded)} options left out because " + "; ".join(required)
+                         + (" (third-party GPU clouds and serverless count as outside your account)"
+                            if a.data_in_own_account else ""))
     chosen = _narrow(pool)
+    # hosted against your own GPUs, and the one option recommended for this workload
+    parity = [c for c in pool + excluded if c.kind != "frontier_api" and own_gpus.at_parity(c)] or \
+        [c for c in pool + excluded if c.kind != "frontier_api"]
+    best_hosted = min((c for c in parity if c.kind == "managed_endpoint"), key=lambda c: c.p50, default=None)
+    best_own = min((c for c in parity if c.kind == "self_host" and c.acquisition != "serverless" and c in pool),
+                   key=lambda c: c.p50, default=None)
+    comparison = own_gpus.compare(w, best_hosted, best_own, a)
+    recommendation = own_gpus.recommend(stay, [c for c in pool if c.kind != "frontier_api"], comparison, required,
+                                        ruled_out_hosted=best_hosted if required else None)
+    if recommendation and recommendation["candidate"] is not None and recommendation["candidate"] not in chosen:
+        chosen.append(recommendation["candidate"])  # the recommended option is always on the list
     for c in chosen:  # itemize only what's shown
         c.bill = self_host_bill(w, c.pools, a) if c.pools else endpoint_bill(w, c.endpoint, a) if c.endpoint else None
         c.use_cases = use_cases.fit(c.model)
@@ -337,9 +363,16 @@ def build(w: Workload, frontier_model: str | None, price: ReconciledPrice | None
     except (ValueError, ArithmeticError, KeyError, IndexError) as e:
         flip_points = {"available": False, "reason": f"couldn't be solved: {e}"}
     api_samples = api.total if np.isfinite(api.total).any() else None
-    return {"workload": w.name, "frontier_model": frontier_model, "capability_class": cls, "class_reason": why,
+    shown = _scoped(w.name, [stay.to_dict()] + [c.to_dict(api_samples) for c in chosen])
+    if recommendation:
+        rec = recommendation["candidate"]
+        recommendation = {k: v for k, v in recommendation.items() if k != "candidate"} | {
+            "candidate_id": shown[1 + chosen.index(rec)]["id"] if rec is not None else shown[0]["id"],
+            "label": own_gpus.label(rec) if rec is not None else "stay on the API"}
+    return {"workload": w.name, "recommendation": recommendation, "hosted_vs_own": comparison,
+            "hosting_requirements": required, "frontier_model": frontier_model, "capability_class": cls, "class_reason": why,
             "volume_measured": w.has_volume,
-            "candidates": _scoped(w.name, [stay.to_dict()] + [c.to_dict(api_samples) for c in chosen]),
+            "candidates": shown,
             "considered": considered | {"options_priced": len(pool)}, "notes": notes, "range_basis": range_basis(d),
             "usage": usage.to_dict(),
             "routing": routing, "flips": flip_points, "traffic": _traffic(w),

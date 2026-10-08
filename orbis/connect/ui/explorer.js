@@ -3405,6 +3405,7 @@
     if (shortlist.gate && shortlist.gate.override_reason) out.push(el("p", { class: "callout warn",
       text: `Run past the breakeven gate (ROI-assessed said ${shortlist.gate.roi_verdict}). Reason given: ${shortlist.gate.override_reason}` }));
     const canLock = byStage.locked && byStage.locked.can_start;
+    out.push(await hostingPanel(byStage));
     out.push(qualityCheckPanel(shortlist, checks));
     for (const g of shortlist.groups) { out.push(taskPanel(g)); out.push(routingPanel(g)); out.push(flipPanel(g)); out.push(optionGroup(g, canLock, byStage)); }
     if ((shortlist.notes || []).length) out.push(el("ul", { class: "plain notes" }, shortlist.notes.map((n) => el("li", { text: n }))));
@@ -3692,7 +3693,8 @@
       const key = { cost: (c) => c.cost_usd_per_month.total.p50, saving: (c) => -((c.saving_vs_api_usd_per_month || {}).p50 || 0),
         quality: (c) => -((c.quality_estimate && c.quality_estimate.available) ? c.quality_estimate.win_rate : -1) }[listState.sort];
       shown.sort((a, b) => key(a) - key(b));
-      list.replaceChildren(...(shown.length ? shown.map((c) => optionCard(c, canLock, byStage))
+      const recId = g.recommendation && g.recommendation.candidate_id;
+      list.replaceChildren(...(shown.length ? shown.map((c) => optionCard(c, canLock, byStage, false, c.id === recId))
         : [el("p", { class: "phase-note", text: "No options of this kind made the shortlist." })]));
     };
     const chips = el("div", { class: "chips", role: "group", "aria-label": "Show" }, Object.entries(OPTION_KINDS).map(([k, label]) =>
@@ -3723,7 +3725,7 @@
       (u.effects || []).length ? ` → ${u.effects.join("; ")}.` : "") : null;
     return el("section", { class: "result-section" },
       el("div", { class: "route-head" }, el("h4", { class: "result-title", translate: "no", text: `${g.workload}: ${g.frontier_model}` })),
-      verdictLine, usageLine,
+      recommendationLine(g), verdictLine, usageLine, hostedVsOwnPanel(g),
       el("p", { class: "phase-note", text: `Priced ${plural(g.considered.options_priced || 0, "option")} across ${plural(g.considered.providers || 0, "provider")} and ${plural((g.considered.accelerators || []).length, "accelerator")} for ${(g.considered.models || []).join(", ")}; these are the best of them. ${g.class_reason || ""}` }),
       reqText ? el("p", { class: "phase-note", text: `Your requirements: ${reqText} (data terms reviewed ${req.data_terms_reviewed ? formatDate(req.data_terms_reviewed) || req.data_terms_reviewed : "not yet"}). Change them under Assumptions in phase 3.` }) : null,
       baseline ? optionCard(baseline, false, byStage, true) : null,
@@ -3731,7 +3733,84 @@
       (g.notes || []).length ? el("ul", { class: "plain notes" }, g.notes.map((n) => el("li", { text: n }))) : null);
   }
 
-  function optionCard(c, canLock, byStage, baseline = false) {
+
+  // --- where the model may run, the recommendation, and hosted against your own GPUs --------------------------------
+  const HOSTING_QUESTIONS = [
+    ["own_weights", "We serve fine-tuned or custom weights", "No hosted endpoint offers your weights."],
+    ["data_in_own_account", "Prompts and outputs must stay in our own cloud account", "Rules out every third-party endpoint."],
+    ["dedicated_capacity", "We need dedicated capacity", "No shared rate limits; capacity and latency you control."]];
+  async function hostingPanel(byStage) {
+    const { assumptions } = await api(`/api/projects/${served.project.id}/assumptions`);
+    const boxes = HOSTING_QUESTIONS.map(([key, label, sub]) => {
+      const box = el("input", { type: "checkbox", id: `hosting-${key}`, checked: assumptions[key] ? true : null });
+      return [key, box, el("label", { class: "check-row", for: `hosting-${key}` }, box,
+        el("span", {}, el("strong", { text: label }), el("span", { class: "rt-sub", text: ` ${sub}` })))];
+    });
+    const any = HOSTING_QUESTIONS.some(([k]) => assumptions[k]);
+    const save = async () => {
+      const body = {};
+      for (const k of assumptions.overridden || []) body[k] = assumptions[k];  // keep what was set before
+      for (const [key, box] of boxes) body[key] = box.checked;
+      try {
+        await api(`/api/projects/${served.project.id}/assumptions`, { method: "PUT", body: JSON.stringify(body) });
+        if (byStage.roi_assessed && byStage.roi_assessed.can_start) await startStage(byStage.roi_assessed, {});
+        toast("Saved. Phase 3 is re-running; then run Shortlisted again to see the options it allows.");
+      } catch (err) { toast(err.message); }
+    };
+    return el("details", { class: "bill section-details", open: any || null },
+      el("summary", {}, chevron(), el("span", { text: any ? "Where it may run: hosted endpoints ruled out" : "Where it may run: anywhere (hosted endpoints allowed)" })),
+      el("p", { class: "phase-note", text: "Hosted per-token endpoints are usually cheapest. These are the reasons a team runs its own GPUs anyway; tick any that apply and the recommendation follows." }),
+      ...boxes.map((b) => b[2]),
+      el("div", { class: "rt-controls" }, el("button", { class: "button small", type: "button", onclick: save }, "Save and re-assess")));
+  }
+  const REC_WORDS = { hosted: "a hosted endpoint", own_gpus: "your own GPUs", stay_on_api: "stay on the API" };
+  function recommendationLine(g) {
+    const r = g.recommendation;
+    if (!r) return null;
+    return el("div", { class: `verdict ${r.kind === "stay_on_api" ? "neutral" : "good"}` },
+      el("strong", { text: `Recommended: ${REC_WORDS[r.kind]}${r.kind === "stay_on_api" ? "" : ` · ${r.label}`}` }),
+      el("span", { text: r.why.charAt(0).toUpperCase() + r.why.slice(1) }));
+  }
+  function costChart(curve, today) {
+    const W = 560, H = 190, L = 58, R = 12, T = 12, B = 34;
+    const xs = curve.map((p) => Math.log10(p.volume)), ys = curve.flatMap((p) => [p.hosted_usd_per_month, p.own_usd_per_month]);
+    const x0 = Math.min(...xs), x1 = Math.max(...xs), y1 = Math.max(...ys) * 1.05;
+    const X = (v) => L + ((Math.log10(v) - x0) / (x1 - x0)) * (W - L - R), Y = (v) => T + (1 - v / y1) * (H - T - B);
+    const NS = "http://www.w3.org/2000/svg";
+    const svg = (tag, attrs, text) => { const n = document.createElementNS(NS, tag); for (const [k, v] of Object.entries(attrs)) n.setAttribute(k, v); if (text) n.textContent = text; return n; };
+    const root = svg("svg", { viewBox: `0 0 ${W} ${H}`, class: "cost-chart", role: "img", "aria-label": "Monthly cost against volume: hosted and your own GPUs" });
+    for (const f of [0, 0.5, 1]) {
+      const y = Y(y1 * f / 1.05);
+      root.append(svg("line", { x1: L, x2: W - R, y1: y, y2: y, class: "grid" }), svg("text", { x: L - 6, y: y + 4, "text-anchor": "end", class: "axis" }, usd(y1 * f / 1.05)));
+    }
+    for (const p of curve) root.append(svg("text", { x: X(p.volume), y: H - 14, "text-anchor": "middle", class: "axis" }, `${p.volume}×`));
+    root.append(svg("line", { x1: X(1), x2: X(1), y1: T, y2: H - B, class: "today" }), svg("text", { x: X(1) + 4, y: T + 10, class: "axis" }, "today"));
+    for (const [key, cls] of [["hosted_usd_per_month", "line-hosted"], ["own_usd_per_month", "line-own"]])
+      root.append(svg("polyline", { points: curve.map((p) => `${X(p.volume)},${Y(p[key])}`).join(" "), class: cls, fill: "none" }));
+    root.append(svg("text", { x: W / 2, y: H - 2, "text-anchor": "middle", class: "axis" }, "your traffic volume, times today's"));
+    return root;
+  }
+  function hostedVsOwnPanel(g) {
+    const c = g.hosted_vs_own;
+    if (!c || !c.available) return null;
+    const share = c.own.fixed_usd_per_month / Math.max(c.own.usd_per_month, 1);
+    const cross = c.crossover_tokens_per_day;
+    return el("details", { class: "bill section-details", open: c.verdict === "own_cheaper" || null },
+      el("summary", {}, chevron(), el("span", { text: `Hosted vs your own GPUs: ${c.verdict === "own_cheaper" ? "your own GPUs are cheaper" : c.verdict === "hosted_always" ? "hosted stays cheaper at any volume" : "hosted is cheaper until about " + (c.crossover.p50 >= 10 ? Math.round(c.crossover.p50) : c.crossover.p50.toFixed(1)) + "× your volume"}` })),
+      el("div", { class: "rt-stats" },
+        statBox("Hosted today", `${usd(c.hosted.usd_per_month)}/mo`, `${c.hosted.candidate} · $${c.hosted.usd_per_mtok} per million tokens`),
+        statBox("Your own GPUs today", `${usd(c.own.usd_per_month)}/mo`, `${c.own.candidate}`),
+        statBox("Of which fixed", `${usd(c.own.fixed_usd_per_month)}/mo`, `${Math.round(share * 100)}% is engineering and on-call, paid at any volume`),
+        statBox("GPUs busy", c.own.utilization != null ? `${Math.round(c.own.utilization * 100)}%` : "n/a", "sized for your peak, with a spare")),
+      el("p", { class: "phase-note", text: `${c.text.charAt(0).toUpperCase() + c.text.slice(1)}. Today: ${big(c.tokens_per_day_today)} tokens a day${cross.p50 ? `; across the assumptions the crossover is ${cross.p10 ? big(cross.p10) : "never"} tokens a day at best${cross.p90 ? `, ${big(cross.p90)} at worst` : ", never at worst"}` : ""}.` }),
+      costChart(c.curve),
+      el("div", { class: "chart-legend" }, el("span", { class: "key-hosted", text: "hosted (per token)" }), el("span", { class: "key-own", text: "your own GPUs (fixed + GPUs in steps)" })),
+      section("What would make owning pay", table(["If", "Then", "Tokens a day"],
+        c.levers.map((l) => [l.lever, l.text, l.tokens_per_day ? big(l.tokens_per_day) : "–"]))),
+      el("p", { class: "phase-note", text: c.basis + "." }));
+  }
+
+  function optionCard(c, canLock, byStage, baseline = false, recommended = false) {
     const cost = c.cost_usd_per_month.total;
     const s = c.saving_vs_api_usd_per_month;
     const hw = (c.hardware || []).map((h) => `${h.tp}× ${h.gpu} ${h.precision}`).join(" + ");
@@ -3752,7 +3831,9 @@
       el("div", { class: "option-top" },
         el("div", { class: "option-title" },
           el("span", { class: "option-kind", text: optionTitle(c) }),
-          el("span", { class: "option-name", translate: "no", text: baseline ? `${c.model} (what you run today)` : `${c.model} · ${c.provider}` }),
+          el("span", { class: "option-name", translate: "no", text: baseline ? `${c.model} (what you run today)`
+            : c.kind === "self_host" ? `${c.model} on ${[...new Set((c.hardware || []).map((h) => h.gpu))].join(" + ")} · ${c.provider === "quote" ? "bought server" : c.provider}`
+            : `${c.model} · ${c.provider}` }),
           el("span", { class: "option-how", text: [ACQ_WORDS[c.acquisition] || c.acquisition, hw].filter(Boolean).join(" · ") })),
         el("div", { class: "option-figs" },
           el("span", { class: "num option-cost", text: cost.p10 === cost.p90 ? usd(cost.p50) : range(cost) }),
@@ -3762,7 +3843,7 @@
             text: s.p90 <= 0 ? `${usd(-s.p50)} more than today` : `saves ${usd(s.p50)} · ${savedIn(c.cheaper_than_api_probability)}` }) : null),
         lockBtn),
       el("div", { class: "option-foot" },
-        el("div", { class: "option-tags" }, quality, ...useCasePills(c), dataPill(c.data_policy), c.cloud ? el("span", { class: "pill neutral", text: `in ${c.cloud}` }) : null,
+        el("div", { class: "option-tags" }, recommended ? el("span", { class: "pill good", text: "recommended" }) : null, quality, ...useCasePills(c), dataPill(c.data_policy), c.cloud ? el("span", { class: "pill neutral", text: `in ${c.cloud}` }) : null,
           c.simulatable ? el("span", { class: "pill neutral",
             title: "No quality rating exists for this model, but it's kept on the shortlist because a real serving simulator can run it -- lock it to measure real hardware performance (Stage 5/6), not to compare its quality.",
             text: c.simulatable === "vidur" ? "Vidur-ready" : "LLMServingSim-ready" }) : null,
