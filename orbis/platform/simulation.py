@@ -54,7 +54,7 @@ from orbis.catalog.open_models import MODELS
 from orbis.catalog.types import SnapshotKind
 from orbis.economics import constraints as limits
 from orbis.platform import constraints as panel
-from orbis.platform import pricing, registration, roi, stages
+from orbis.platform import llmservingsim, pricing, registration, roi, stages
 from orbis.platform.models import Project, Stage
 from orbis.platform.objectstore import ObjectStore, run_key
 from orbis.platform.provenance import Method, Tier, Value
@@ -72,6 +72,8 @@ _config: dict[str, Any] = {"vidur_dir": None, "vidur_python": None}
 def configure(settings: Settings) -> None:
     _config["vidur_dir"] = settings.vidur_dir
     _config["vidur_python"] = settings.vidur_python
+    llmservingsim.configure(settings)  # llmservingsim isn't its own PHASE_MODULE (no stage/routes of its own):
+                                       # it's an engine simulation.py dispatches to, configured alongside it
 
 
 def eligible(model: str, gpu: str) -> tuple[str, str] | None:
@@ -304,41 +306,60 @@ def _capacity_note(results: dict) -> str | None:
 
 
 def check(decision: dict, group: dict) -> dict[str, Any]:
-    """Whether Stage 6 can honestly simulate this decision, and the inputs it would use if so. Spawns nothing."""
+    """Whether Stage 6 can honestly simulate this decision with either engine, and the inputs it would use if so.
+    Spawns nothing. Vidur is tried first (it's what most dense models have); LLMServingSim covers the MoE models
+    Vidur can't model at all -- never both for the same model, each model's catalog profile says which one."""
     if decision.get("kind") == "managed_endpoint":
         return {"available": False,
                "reason": "a managed endpoint has no hardware to simulate; Stage 5's probe is its measurement"}
-    vidur_dir, vidur_python = _config["vidur_dir"], _config["vidur_python"]
-    if not vidur_dir or not vidur_python:
-        return {"available": False, "reason": "Vidur isn't set up: set ORBIS_VIDUR_DIR and ORBIS_VIDUR_PYTHON"}
     hw = (decision.get("hardware") or [None])[0]
     if hw is None:
         return {"available": False, "reason": "no hardware on this decision to simulate"}
-    match = eligible(decision["model"], hw["gpu"])
     m = MODELS.get(decision["model"])
-    known = sorted(f"{mm.id} ({', '.join(VIDUR_DEVICE_LABELS.get(d, d) for d in mm.vidur_profile['devices'])})"
-                   for mm in MODELS.values() if mm.vidur_profile)
-    if match is None:
-        devices = vidur_devices_for(decision["model"])
-        gpu_known = hw["gpu"] in SPECS and spec(hw["gpu"]).vidur_device is not None
-        if devices and not gpu_known:
-            reason = f"Vidur has no profile for the GPU {hw['gpu']} at all (only A100/H100 are modeled)."
-        elif devices:
-            labels = ", ".join(VIDUR_DEVICE_LABELS.get(d, d) for d in devices)
-            reason = f"Vidur has a profile for {decision['model']} only on {labels}, not {hw['gpu']}."
-        else:
-            reason = (f"Vidur has no real profile for {decision['model']}"
-                     + (" (it can't model mixture-of-experts models at all)" if m and m.moe else "") + ".")
-        reason += (f" Models it can honestly simulate today: {', '.join(known) if known else '(none in reach)'}. "
-                  "Using another model's or GPU's measurements would be a guess wearing a measurement's clothes, "
-                  "so Orbis refuses instead.")
-        return {"available": False, "reason": reason}
     traffic = group.get("traffic") or {}
-    if not traffic.get("mean_rps"):
-        return {"available": False, "reason": "no measured traffic rate to simulate against"}
-    vidur_model, vidur_device = match
-    return {"available": True, "vidur_dir": vidur_dir, "vidur_python": vidur_python, "vidur_model": vidur_model,
-           "vidur_device": vidur_device, "hardware": hw, "traffic": traffic}
+
+    if m and m.vidur_profile:
+        vidur_dir, vidur_python = _config["vidur_dir"], _config["vidur_python"]
+        if not vidur_dir or not vidur_python:
+            return {"available": False, "reason": "Vidur isn't set up: set ORBIS_VIDUR_DIR and ORBIS_VIDUR_PYTHON"}
+        match = eligible(decision["model"], hw["gpu"])
+        if match is None:
+            labels = ", ".join(VIDUR_DEVICE_LABELS.get(d, d) for d in m.vidur_profile["devices"])
+            return {"available": False,
+                   "reason": f"Vidur has a profile for {decision['model']} only on {labels}, not {hw['gpu']}."}
+        if not traffic.get("mean_rps"):
+            return {"available": False, "reason": "no measured traffic rate to simulate against"}
+        vidur_model, vidur_device = match
+        return {"available": True, "engine": "vidur", "vidur_dir": vidur_dir, "vidur_python": vidur_python,
+               "vidur_model": vidur_model, "vidur_device": vidur_device, "hardware": hw, "traffic": traffic}
+
+    if m and m.llmservingsim_profile:
+        lss_dir = llmservingsim._config["dir"]
+        if not lss_dir:
+            return {"available": False, "reason": "LLMServingSim isn't set up: set ORBIS_LLMSERVINGSIM_DIR and "
+                                                  "ORBIS_LLMSERVINGSIM_CONTAINER"}
+        match = llmservingsim.eligible(decision["model"], hw["gpu"])
+        if match is None:
+            return {"available": False,
+                   "reason": f"LLMServingSim has a profile for {decision['model']} only on "
+                             f"{m.llmservingsim_profile['gpu']}, not {hw['gpu']}."}
+        if not traffic.get("mean_rps"):
+            return {"available": False, "reason": "no measured traffic rate to simulate against"}
+        lss_model, lss_device = match
+        return {"available": True, "engine": "llmservingsim", "llmservingsim_dir": lss_dir,
+               "llmservingsim_container": llmservingsim._config["container"], "vidur_model": lss_model,
+               "vidur_device": lss_device, "hardware": hw, "traffic": traffic}
+
+    known_vidur = sorted(f"{mm.id} ({', '.join(VIDUR_DEVICE_LABELS.get(d, d) for d in mm.vidur_profile['devices'])})"
+                         for mm in MODELS.values() if mm.vidur_profile)
+    known_lss = sorted(f"{mm.id} ({mm.llmservingsim_profile['gpu']})"
+                       for mm in MODELS.values() if mm.llmservingsim_profile)
+    reason = (f"Neither simulator has a real profile for {decision['model']}"
+             + (" (Vidur can't model mixture-of-experts models at all)." if m and m.moe else ".")
+             + f" Vidur can simulate: {', '.join(known_vidur) if known_vidur else '(none in reach)'}. LLMServingSim "
+             + f"can simulate: {', '.join(known_lss) if known_lss else '(none in reach)'}. Using another model's or "
+             + "GPU's measurements would be a guess wearing a measurement's clothes, so Orbis refuses instead.")
+    return {"available": False, "reason": reason}
 
 
 CAVEAT = ("A discrete-event simulation calibrated on Vidur's own real-GPU kernel measurements for this exact model "
@@ -412,10 +433,17 @@ def simulate(decision: dict, group: dict, now: datetime, ctx_event=lambda msg: N
     if not ready["available"]:
         return base | ready
     hw, traffic = ready["hardware"], ready["traffic"]
-    run = _run_one(ready["vidur_dir"], ready["vidur_python"], vidur_model=ready["vidur_model"],
-                  vidur_device=ready["vidur_device"], tp=hw.get("gpus_per_replica") or 1,
-                  replicas=hw.get("peak_replicas") or 1, traffic=traffic, slo=group.get("slo"),
-                  seed_key=decision.get("id", ""), ctx_event=ctx_event)
+    if ready["engine"] == "llmservingsim":
+        run = llmservingsim._run_one(ready["llmservingsim_dir"], ready["llmservingsim_container"],
+                                     model_id=ready["vidur_model"], hardware=ready["vidur_device"],
+                                     tp=hw.get("gpus_per_replica") or 1, replicas=hw.get("peak_replicas") or 1,
+                                     traffic=traffic, slo=group.get("slo"), seed_key=decision.get("id", ""),
+                                     ctx_event=ctx_event)
+    else:
+        run = _run_one(ready["vidur_dir"], ready["vidur_python"], vidur_model=ready["vidur_model"],
+                      vidur_device=ready["vidur_device"], tp=hw.get("gpus_per_replica") or 1,
+                      replicas=hw.get("peak_replicas") or 1, traffic=traffic, slo=group.get("slo"),
+                      seed_key=decision.get("id", ""), ctx_event=ctx_event)
     if not run["ok"]:
         return base | {"available": False, "reason": run["reason"]}
     out = (base | {"available": True} | {k: v for k, v in run.items() if k != "ok"}
@@ -450,16 +478,17 @@ MAX_COMPARE_CANDIDATES = 20  # a hard ceiling: each candidate that's a new (mode
 def compare(decision: dict, group: dict, assumptions: dict, offers: list, now: datetime,
            ctx_event=lambda msg: None, limit: int = DEFAULT_COMPARE_CANDIDATES,
            c: limits.Constraints | None = None, set_by: dict | None = None) -> dict[str, Any]:
-    """Generate up to `limit` candidate configurations for this model -- the cheapest, SLO-feasible ones Vidur can
-    honestly simulate (orbis.platform.registration.rank_configs) -- run every one through real Vidur, and recommend
-    the best one that meets every one of the customer's constraints on Vidur's own numbers, not the roofline guess.
+    """Generate up to `limit` candidate configurations for this model -- the cheapest, SLO-feasible ones a real
+    simulator can honestly run (orbis.platform.registration.rank_configs) -- run every one through real Vidur or
+    LLMServingSim (whichever the model's catalog profile says, per candidate), and recommend the best one that meets
+    every one of the customer's constraints on the simulated numbers, not the roofline guess.
 
-    Generate candidates -> Vidur evaluates each -> real TTFT/TPOT/E2E/throughput per candidate -> each judged against
-    the constraints (budget, SLOs, throughput, allowed GPUs and providers) -> the best by the customer's objective
-    among those that hold. When none holds, nothing is recommended: the answer is a refusal that names the nearest
-    candidate and what would let it pass. A candidate that's a new (model, GPU) pair Vidur hasn't seen costs real CPU
-    minutes to train; one that only varies precision or TP on a GPU already warmed by an earlier candidate in the
-    same run costs seconds -- reusing the warm cache, nothing special done here."""
+    Generate candidates -> a real simulator evaluates each -> real TTFT/TPOT/E2E/throughput per candidate -> each
+    judged against the constraints (budget, SLOs, throughput, allowed GPUs and providers) -> the best by the
+    customer's objective among those that hold. When none holds, nothing is recommended: the answer is a refusal
+    that names the nearest candidate and what would let it pass. A candidate that's a new (model, GPU) pair the
+    engine hasn't seen costs real CPU minutes to train; one that only varies precision or TP on a GPU already warmed
+    by an earlier candidate in the same run costs seconds -- reusing the warm cache, nothing special done here."""
     c = c or limits.Constraints.from_dict(assumptions)
     limit = max(1, min(int(limit), MAX_COMPARE_CANDIDATES))
     base = {"generated_at": now.isoformat(), "mode": "compare", "candidate_id": decision.get("id"),
@@ -467,15 +496,19 @@ def compare(decision: dict, group: dict, assumptions: dict, offers: list, now: d
     if decision.get("kind") == "managed_endpoint":
         return base | {"available": False,
                        "reason": "a managed endpoint has no hardware to compare configurations for"}
-    vidur_dir, vidur_python = _config["vidur_dir"], _config["vidur_python"]
-    if not vidur_dir or not vidur_python:
-        return base | {"available": False, "reason": "Vidur isn't set up: set ORBIS_VIDUR_DIR and ORBIS_VIDUR_PYTHON"}
     m = MODELS.get(decision["model"])
-    if not m or not m.vidur_profile:
+    if not m or not (m.vidur_profile or m.llmservingsim_profile):
         return base | {"available": False,
-                       "reason": (f"Vidur has no real profile for {decision.get('model')}"
-                                  + (" (it can't model mixture-of-experts models at all)" if m and m.moe else "")
+                       "reason": (f"Neither simulator has a real profile for {decision.get('model')}"
+                                  + (" (Vidur can't model mixture-of-experts models at all)" if m and m.moe else "")
                                   + "; there's no configuration of it to compare.")}
+    vidur_dir, vidur_python = _config["vidur_dir"], _config["vidur_python"]
+    lss_dir, lss_container = llmservingsim._config["dir"], llmservingsim._config["container"]
+    if m.vidur_profile and not m.llmservingsim_profile and not (vidur_dir and vidur_python):
+        return base | {"available": False, "reason": "Vidur isn't set up: set ORBIS_VIDUR_DIR and ORBIS_VIDUR_PYTHON"}
+    if m.llmservingsim_profile and not m.vidur_profile and not lss_dir:
+        return base | {"available": False, "reason": "LLMServingSim isn't set up: set ORBIS_LLMSERVINGSIM_DIR and "
+                                                      "ORBIS_LLMSERVINGSIM_CONTAINER"}
     traffic = group.get("traffic") or {}
     if not traffic.get("mean_rps"):
         return base | {"available": False, "reason": "no measured traffic rate to compare configurations against"}
@@ -484,19 +517,30 @@ def compare(decision: dict, group: dict, assumptions: dict, offers: list, now: d
                                            limit=limit, allowed=c)
     if not candidates:
         return base | {"available": False,
-                       "reason": f"no priced, Vidur-ready GPU you allow fits {decision['model']}'s weights at any precision"}
+                       "reason": f"no priced, simulator-ready GPU you allow fits {decision['model']}'s weights at any "
+                                 "precision"}
+    slo = {"ttft_ms": c.slo_ttft_ms, "tpot_ms": c.slo_tpot_ms}
     results = []
     judged = []  # (index into results, the entry the constraints are judged on)
     for i, cand in enumerate(candidates, 1):
         config = {"gpu": cand["gpu"], "precision": cand["precision"], "gpus_per_replica": cand["gpus_per_replica"]}
-        ctx_event(f"candidate {i} of {len(candidates)}: {cand['gpus_per_replica']}x {cand['gpu']} {cand['precision']}")
+        engine = "llmservingsim" if cand["llmservingsim_ready"] and not cand["vidur_ready"] else "vidur"
+        ctx_event(f"candidate {i} of {len(candidates)} ({engine}): {cand['gpus_per_replica']}x {cand['gpu']} "
+                 f"{cand['precision']}")
         pool = registration.custom_pool(decision, traffic, assumptions, config, offers)
-        run = _run_one(vidur_dir, vidur_python, vidur_model=m.vidur_profile["id"], vidur_device=spec(cand["gpu"]).vidur_device,
-                       tp=cand["gpus_per_replica"], replicas=pool["peak_replicas"] or 1, traffic=traffic,
-                       slo={"ttft_ms": c.slo_ttft_ms, "tpot_ms": c.slo_tpot_ms}, seed_key=f"{decision.get('id', '')}-{i}",
-                       ctx_event=ctx_event)
+        if engine == "llmservingsim":
+            run = llmservingsim._run_one(lss_dir, lss_container, model_id=m.llmservingsim_profile["id"],
+                                         hardware=spec(cand["gpu"]).llmservingsim_device,
+                                         tp=cand["gpus_per_replica"], replicas=pool["peak_replicas"] or 1,
+                                         traffic=traffic, slo=slo, seed_key=f"{decision.get('id', '')}-{i}",
+                                         ctx_event=ctx_event)
+        else:
+            run = _run_one(vidur_dir, vidur_python, vidur_model=m.vidur_profile["id"],
+                           vidur_device=spec(cand["gpu"]).vidur_device, tp=cand["gpus_per_replica"],
+                           replicas=pool["peak_replicas"] or 1, traffic=traffic, slo=slo,
+                           seed_key=f"{decision.get('id', '')}-{i}", ctx_event=ctx_event)
         entry = {"gpu": cand["gpu"], "precision": cand["precision"], "gpus_per_replica": cand["gpus_per_replica"],
-                 "replicas": pool["peak_replicas"], "usd_per_month": pool["usd_per_month_always_on"],
+                 "replicas": pool["peak_replicas"], "usd_per_month": pool["usd_per_month_always_on"], "engine": engine,
                  "provider": pool.get("provider"),
                  "roofline": {"ttft_ms": cand["ttft_ms"], "tpot_ms": cand["tpot_ms"], "meets_slo": cand["meets_slo"]}}
         if run["ok"]:
@@ -504,7 +548,8 @@ def compare(decision: dict, group: dict, assumptions: dict, offers: list, now: d
                                  results=run["results"], capacity_rps=pool.get("capacity_rps"))
             e2e = run["results"].get("e2e_s")
             entry |= {"available": True, "results": run["results"], "slo": run["slo"],
-                      "capacity_note": run["capacity_note"], "checks": checks, "verdict": limits.verdict(checks)}
+                      "capacity_note": run["capacity_note"], "checks": checks, "verdict": limits.verdict(checks),
+                      "source": run["source"], "caveat": run["caveat"]}
             judged.append((len(results), {"checks": checks, "usd_per_month": pool["usd_per_month_always_on"],
                                           "latency_ms": e2e["p90"] * 1000 if e2e else None}))
         else:
@@ -525,14 +570,21 @@ def compare(decision: dict, group: dict, assumptions: dict, offers: list, now: d
     elif not judged:
         refusal = {"status": "REFUSED", "reason": "no candidate could be simulated, so none could be judged",
                    "nearest": None}
-    objective_word = {"cost": "cheapest", "latency": "fastest end to end (Vidur's p90)"}[c.objective]
+    objective_word = {"cost": "cheapest", "latency": "fastest end to end (the simulator's p90)"}[c.objective]
+    engines_used = sorted({r["engine"] for r in results})
+    engine_sources = {"vidur": SOURCE, "llmservingsim": llmservingsim.SOURCE}
+    engine_caveats = {"vidur": CAVEAT, "llmservingsim": llmservingsim.CAVEAT}
     return base | {"available": True, "candidates": results, "recommended_index": recommended,
+                   "engines": engines_used,
                    "constraints": {"applied": c.to_dict(), "set_by": set_by or {}, "objective": c.objective,
                                    "status": "refused" if refusal else pick["status"],
                                    "unverified": pick.get("unverified") or []},
-                   "refusal": refusal, "source": SOURCE, "caveat": CAVEAT,
+                   "refusal": refusal, "source": " / ".join(engine_sources[e] for e in engines_used),
+                   "caveat": " ".join(dict.fromkeys(engine_caveats[e] for e in engines_used)),
                    "ranking_basis": (f"the {objective_word} candidate that meets every one of your constraints, "
-                                     "judged on Vidur's simulated p90; if none does, nothing is recommended")}
+                                     "judged on the simulated p90 (each candidate run through whichever real simulator, Vidur or "
+                                     "LLMServingSim, its own catalog profile is for); if none does, nothing is "
+                                     "recommended")}
 
 
 # --- what Stage 5 actually registered, not a fresh re-derivation from the lock -------------
@@ -576,8 +628,18 @@ def _prepare(session: Session, project: Project, commit_sha: str | None,
     run = stages.current_run(session, project.id, Stage.REGISTERED)
     if run is None:
         raise stages.StageNotReady("run Registered first: Simulated picks up its plan")
-    if not _config["vidur_dir"] or not _config["vidur_python"]:
-        raise stages.StageNotReady("Vidur isn't set up: set ORBIS_VIDUR_DIR and ORBIS_VIDUR_PYTHON")
+    mode = str(params.get("mode") or "single")
+    if mode == "compare":  # compare mode is Vidur-only today (section 8); its own check doesn't go through check()
+        if not _config["vidur_dir"] or not _config["vidur_python"]:
+            raise stages.StageNotReady("Vidur isn't set up: set ORBIS_VIDUR_DIR and ORBIS_VIDUR_PYTHON")
+        return commit_sha, list(run.snapshot_ids)
+    try:
+        decision, group = _registered(session, registration._config["store"], project)
+    except (stages.StageNotReady, ValueError) as e:
+        raise stages.StageNotReady(str(e)) from None
+    ready = check(decision, group)  # whichever engine this model needs (if either) -- never both unset blindly
+    if not ready["available"] and "isn't set up" in ready["reason"]:
+        raise stages.StageNotReady(ready["reason"])
     # Simulated is judged against the constraints the Registered run pinned (they are edited in Stage 5 only), not
     # whatever has been saved since: a changed limit takes effect by running Registered again, which stales this.
     return commit_sha, list(run.snapshot_ids)
@@ -639,16 +701,15 @@ def register_routes(app: FastAPI, *, DB, CurrentUser, own_project, store: Object
         saved = roi.artifact(store, run, SIMULATION) if run else None
         if saved:
             return {"run_id": str(run.id), "result": saved, "freshness": stages.stale_note(run)}
-        if not _config["vidur_dir"] or not _config["vidur_python"]:
-            return {"run_id": None, "result": None,
-                   "reason": "Vidur isn't set up: set ORBIS_VIDUR_DIR and ORBIS_VIDUR_PYTHON"}
         try:
             decision, group = _registered(session, store, project)
         except (stages.StageNotReady, ValueError) as e:
             return {"run_id": None, "result": None, "reason": str(e)}
-        preview = check(decision, group)  # eligibility only: never spawns Vidur on a GET
+        preview = check(decision, group)  # eligibility only: never spawns a simulation on a GET
         if preview["available"]:
+            engine_name = "Vidur" if preview["engine"] == "vidur" else "LLMServingSim"
             return {"run_id": None, "result": None,
-                   "reason": (f"eligible: {preview['vidur_model']} on {preview['vidur_device']} has a real Vidur "
-                              "profile. Run Simulated to actually simulate it (this view never runs it for you).")}
+                   "reason": (f"eligible: {preview['vidur_model']} on {preview['vidur_device']} has a real "
+                              f"{engine_name} profile. Run Simulated to actually simulate it (this view never "
+                              "runs it for you).")}
         return {"run_id": None, "result": None, "reason": preview["reason"]}

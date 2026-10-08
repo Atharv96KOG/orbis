@@ -36,6 +36,14 @@ Stage 6 (M6), Simulated:
   ORBIS_VIDUR_PYTHON  the Python binary in Vidur's own venv (its README: Python 3.10, its own requirements.txt --
                      not Orbis's interpreter, Vidur's dependencies don't mix with Orbis's)
 
+Stage 6 (M6), Simulated -- the LLMServingSim 2.0 engine (github.com/casys-kaist/LLMServingSim, MIT), for the
+MoE models Vidur can't simulate at all:
+  ORBIS_LLMSERVINGSIM_DIR         a checkout of LLMServingSim, with ASTRA-Sim/Chakra already compiled (its own
+                                 scripts/compile.sh) and bind-mounted at /app/LLMServingSim into the container
+                                 named below; unset: the stage says it isn't set up
+  ORBIS_LLMSERVINGSIM_CONTAINER   the running Docker container (its scripts/docker-sim.sh, with the Python deps
+                                 it lists installed) to `docker exec` each simulation into; default "servingsim"
+
 Stage 8 (M8), Monitored:
   ORBIS_ALERT_WEBHOOK_URL   an http(s) URL that every new alert is POSTed to, as JSON with a `text` field (a Slack incoming
                             webhook takes it as it is). Unset: alerts stay in the app.
@@ -82,6 +90,8 @@ class Settings:
     project: str | None = None
     vidur_dir: str | None = None
     vidur_python: str | None = None
+    llmservingsim_dir: str | None = None
+    llmservingsim_container: str = "servingsim"
     gpu_rental_provider: str = "stub"
     gpu_rental_budget_usd: float = 3.0
     alert_webhook_url: str | None = None
@@ -118,6 +128,8 @@ class Settings:
             project=env.get("ORBIS_PROJECT") or None,
             vidur_dir=env.get("ORBIS_VIDUR_DIR") or None,
             vidur_python=env.get("ORBIS_VIDUR_PYTHON") or None,
+            llmservingsim_dir=env.get("ORBIS_LLMSERVINGSIM_DIR") or None,
+            llmservingsim_container=env.get("ORBIS_LLMSERVINGSIM_CONTAINER") or "servingsim",
             gpu_rental_provider=env.get("ORBIS_GPU_RENTAL_PROVIDER") or "stub",
             gpu_rental_budget_usd=float(env.get("ORBIS_GPU_RENTAL_BUDGET_USD") or 3.0),
             alert_webhook_url=env.get("ORBIS_ALERT_WEBHOOK_URL") or None,

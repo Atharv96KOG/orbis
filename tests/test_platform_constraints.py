@@ -212,14 +212,60 @@ def test_a_single_run_is_judged_against_the_constraints_too():
     assert out["constraints"]["verdict"] == "violates"
 
 
-def test_simulated_inherits_the_registered_runs_inputs_instead_of_pinning_the_constraints_afresh(monkeypatch):
+@pytest.mark.parametrize("mode", ["single", "compare"])
+def test_simulated_inherits_the_registered_runs_inputs_instead_of_pinning_the_constraints_afresh(monkeypatch, mode):
     from types import SimpleNamespace
 
     from orbis.platform import stages
-    registered = SimpleNamespace(snapshot_ids=["price:1", "evidence:aaa"])
+    registered = SimpleNamespace(snapshot_ids=["price:1", "evidence:aaa"], artifacts=[])
     monkeypatch.setattr(stages, "current_run", lambda *a, **k: registered)
     monkeypatch.setitem(simulation._config, "vidur_dir", "/fake")
     monkeypatch.setitem(simulation._config, "vidur_python", "/fake/python")
+    monkeypatch.setattr(simulation, "_registered", lambda *a, **k: ({}, {}))   # single mode reads the plan to pick an engine
+    monkeypatch.setattr(simulation, "check", lambda *a, **k: {"available": True})
+    monkeypatch.setitem(simulation.registration._config, "store", None)
     monkeypatch.setattr(panel.evidence, "pin", lambda *a, **k: pytest.fail("Simulated must not re-pin constraints"))
-    _, ids = simulation._prepare(None, SimpleNamespace(id=1), None, {})
+    _, ids = simulation._prepare(None, SimpleNamespace(id=1), None, {"mode": mode})
     assert ids == ["price:1", "evidence:aaa"]
+
+
+# --- the second simulation engine (LLMServingSim) is judged against the same constraints ---------
+
+def lss_result(ttft_ms=250.0):
+    q = lambda v: {"p10": v * 0.8, "p50": v, "p90": v * 1.2}
+    return {"ok": True, "results": {"requests": 200, "ttft_ms": q(ttft_ms), "tpot_ms": q(20.0), "e2e_s": q(4.0),
+                                    "scheduling_delay_s": {"p10": 0.0, "p50": 0.0, "p90": 0.0}, "throughput": None,
+                                    "resource_behavior": None, "sample_requests": []},
+            "slo": None, "capacity_note": None, "source": "stub LLMServingSim", "caveat": "a stub"}
+
+
+@pytest.fixture
+def lss_ready(monkeypatch):
+    from orbis.platform import llmservingsim
+    monkeypatch.setitem(llmservingsim._config, "dir", "/fake")
+    monkeypatch.setitem(llmservingsim._config, "container", "c")
+    monkeypatch.setattr(llmservingsim, "_run_one", lambda *a, **k: lss_result())
+
+
+def lss_compare(c):
+    decision = hardware_decision(model="qwen3-30b-a3b", gpu="RTXPro6000-96GB") | {"id": "moe"}
+    group = {"workload": "w", "traffic": TRAFFIC | {"peak_rps": 1.0}}
+    return simulation.compare(decision, group, SIM_ASSUMPTIONS, [offer("RTXPro6000-96GB", 2.5)], NOW, c=c)
+
+
+def test_a_candidate_run_on_llmservingsim_is_judged_against_the_constraints_like_a_vidur_one(lss_ready):
+    out = lss_compare(limits.Constraints(slo_ttft_ms=2000.0, slo_tpot_ms=200.0))
+    assert out["available"] is True and out["engines"] == ["llmservingsim"]
+    cand = out["candidates"][out["recommended_index"]]
+    assert cand["engine"] == "llmservingsim" and cand["verdict"] == "meets" and cand["checks"]
+    assert out["constraints"]["status"] == "recommended" and "LLMServingSim" in out["source"]
+
+
+def test_a_budget_that_rules_out_every_llmservingsim_candidate_refuses_the_same_way(lss_ready):
+    out = lss_compare(limits.Constraints(slo_ttft_ms=2000.0, slo_tpot_ms=200.0, max_budget_usd_per_month=1.0))
+    assert out["recommended_index"] is None and out["refusal"]["nearest"]["breaks"] == ["Monthly budget"]
+
+
+def test_the_simulators_latency_on_the_second_engine_can_break_a_limit_too(lss_ready):
+    out = lss_compare(limits.Constraints(slo_ttft_ms=100.0, slo_tpot_ms=200.0))   # the stub's p90 TTFT is 300 ms
+    assert out["recommended_index"] is None and out["refusal"]["nearest"]["breaks"] == ["Time to first token"]

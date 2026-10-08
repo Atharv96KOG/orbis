@@ -47,7 +47,7 @@ from orbis.catalog.open_models import capability_class
 from orbis.catalog.reconcile import price_for
 from orbis.economics import shortlist as economics
 from orbis.economics.workload import from_routes
-from orbis.platform import roi, stages
+from orbis.platform import requirements, roi, stages
 from orbis.platform.models import DecisionLock, Project, Stage, StageRun
 from orbis.platform.objectstore import ObjectStore, object_store, run_key
 from orbis.platform.provenance import Method, Tier, Value
@@ -123,8 +123,13 @@ def build_shortlist(inputs: "roi.EconomicInputs", now: datetime) -> dict[str, An
         route_prices = [price_for(inputs.reconciled, r.provider, r.model)[0] for r in w.routes]
         out = economics.build(w, lead.model, price, inputs.offers, inputs.endpoints, inputs.assumptions, now,
                               sigmas=inputs.sigmas, route_prices=route_prices)
-        out["routes"] = [{"provider": r.provider, "model": r.model, "service": r.service, "tier": r.tier.value}
+        out["routes"] = [{"provider": r.provider, "model": r.model, "service": r.service, "tier": r.tier.value,
+                         "has_volume": r.has_volume, "sample_key": r.sample_key, "sample_n": r.sample_n}
                          for r in routes]
+        # Stage 5/6's performance requirements (3.1 of the Stage 5/6 brief): prefilled defaults the customer
+        # confirms or edits before Lock accepts a decision for this workload (see _prepare_lock below).
+        out["performance_requirements"] = requirements.default_requirements(routes, out["traffic"], out["usage"],
+                                                                             inputs.assumptions)
         out["price_note"] = note
         if len(routes) > 1:
             out["notes"].append("staying on the API is each route at its own model's price, as in ROI-assessed; "
@@ -174,6 +179,8 @@ def _prepare_lock(session: Session, project: Project, commit_sha: str | None,
     run, result = _shortlist_result(session, _store(), project.id)
     if candidate_id not in candidates(result):
         raise stages.StageNotReady(f"{candidate_id} isn't a candidate on the current shortlist")
+    if "requirements" in params and not isinstance(params["requirements"], dict):
+        raise stages.StageNotReady("params.requirements, if given, must be an object of confirmed/edited values")
     return commit_sha, list(run.snapshot_ids)
 
 
@@ -227,11 +234,18 @@ def _lock(ctx: stages.StageContext) -> stages.StageResult:
     if candidate is None:
         raise ValueError(f"{candidate_id} isn't on shortlist run {shortlist_run.id}")
     now = datetime.now(UTC)
+    group = next((g for g in result.get("groups", []) if g.get("workload") == candidate.get("workload")), {})
+    # 3.1 of the Stage 5/6 brief: the confirmed/edited requirements if the person gave them, else the shortlist's
+    # own prefilled defaults for this workload -- Stage 5/6 need them recorded on the lock either way.
+    given = ctx.run.params.get("requirements")
+    req = given if isinstance(given, dict) and given else group.get("performance_requirements", {})
+    baseline = next((c for c in group.get("candidates", []) if c.get("kind") == "frontier_api"), None)
     record = roi.clean({
         "version": 1, "project": {"id": str(ctx.project.id), "name": ctx.project.name},
         "decision": candidate, "shortlist_run_id": str(shortlist_run.id),
         "upstream_run_ids": ctx.run.upstream_run_ids, "commit_sha": ctx.run.commit_sha,
         "assumptions": result.get("assumptions"), "price_snapshot_ids": sorted(ctx.run.snapshot_ids),
+        "requirements": req, "routes": group.get("routes", []), "baseline": baseline,
         "pre_registration": True, "note": str(ctx.run.params.get("note") or "") or None,
         "locked_by": str(ctx.run.created_by) if ctx.run.created_by else None, "locked_at": now.isoformat(),
         "code_version": code_version(),
