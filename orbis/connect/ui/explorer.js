@@ -1978,7 +1978,7 @@
       cardHead(ph),
       el("div", { class: "phase-card-body" },
         el("section", { class: "inspector-section" }, el("p", { class: "phase-text", text: ph.text })),
-        ph.stages.map((st) => stageBlock(byStage[st], ph, runs, labels)),
+        ph.stages.map((st) => stageBlock(byStage[st], ph, runs, labels, byStage)),
         results));
   }
 
@@ -1997,6 +1997,11 @@
   }
 
   async function startStage(s, params = {}) {
+    if (s.stage === "registered" && !("config" in params) && pendingConfig.registered) params = { ...params, config: pendingConfig.registered };
+    // Same reason as the config above: the header's generic "Run Simulated again" must reuse whichever mode
+    // (single vs compare, and its candidate count) was last looked at for THIS lock, not silently fall back to
+    // single mode and make a compare result look like it vanished.
+    if (s.stage === "simulated" && !("mode" in params) && pendingConfig.simulated) params = { ...params, ...pendingConfig.simulated };
     try {
       await api(`/api/projects/${served.project.id}/stages/${s.stage}/runs`,
         { method: "POST", body: JSON.stringify({ params }) });
@@ -2005,7 +2010,7 @@
     renderPhases();
   }
 
-  function stageBlock(s, ph, runs, labels) {
+  function stageBlock(s, ph, runs, labels, byStage) {
     const gated = s.status === "gated";
     const button = el("button", {
       class: "button", type: "button", disabled: !(s.available && s.can_start) || gated || s.stage === "locked",
@@ -2027,22 +2032,34 @@
       el("div", { class: "phase-stage-head" }, el("h3", {}, `${s.label} `, stateBadge(phaseState(s))), button),
       el("p", { class: "phase-note", text: stageNote(s, ph) }),
       override,
-      recent.length ? el("ol", { class: "phase-runs", "aria-label": `${s.label}: latest run` }, runItem(recent[0], labels)) : null,
+      recent.length ? el("ol", { class: "phase-runs", "aria-label": `${s.label}: latest run` }, runItem(recent[0], labels, byStage)) : null,
       recent.length > 1 ? el("details", { class: "bill subtle run-history" },
         el("summary", {}, chevron(), el("span", { text: `Earlier runs (${recent.length - 1})` })),
         el("ol", { class: "phase-runs", "aria-label": `${s.label}: earlier runs, newest first` },
-          recent.slice(1).map((r) => runItem(r, labels)))) : null);
+          recent.slice(1).map((r) => runItem(r, labels, byStage)))) : null);
   }
 
-  function runItem(r, labels) {
+  // Which of a run's recorded upstream runs are no longer the stage's current one -- derived from the run ids
+  // themselves, never a guess from an error message.
+  function outdatedUpstream(r, byStage) {
+    if (!byStage) return [];
+    return Object.entries(r.inputs.upstream_run_ids).filter(([st, id]) => {
+      const current = byStage[st] && byStage[st].current_run_id;
+      return current && current !== id;
+    });
+  }
+
+  function runItem(r, labels, byStage) {
     const key = r.stale ? "stale" : r.status === "succeeded" ? "complete" : r.status;
     const upstream = Object.entries(r.inputs.upstream_run_ids);
+    const outdated = outdatedUpstream(r, byStage);
     return el("li", { class: "phase-run" },
       el("div", { class: "phase-run-head" }, stateBadge(key),
         el("span", { class: "seen" }, "Run ", el("span", { class: "id", text: r.id.slice(0, 8) })),
         el("span", { class: "seen", text: `Started ${formatDate(r.created_at)}` })),
+      outdated.length ? el("p", { class: "phase-stale", text: `Used ${outdated.map(([st, id]) => `${labels[st] || st} run ${id.slice(0, 8)}`).join(", ")}, since replaced (now ${outdated.map(([st]) => `${labels[st] || st} run ${byStage[st].current_run_id.slice(0, 8)}`).join(", ")}). ${r.status === "failed" ? "This error may no longer apply: run it again against what's current." : "Run it again to reflect what's current."}` }) : null,
       r.error ? el("p", { class: "phase-error", text: r.error }) : null,
-      r.stale ? el("p", { class: "phase-stale", text: r.stale_reason }) : null,
+      r.stale && !outdated.length ? el("p", { class: "phase-stale", text: r.stale_reason }) : null,
       el("dl", { class: "props" },
         el("dt", { text: "commit" }), el("dd", { class: "id", text: r.inputs.commit_sha ? r.inputs.commit_sha.slice(0, 12) : "none recorded" }),
         el("dt", { text: "upstream runs" }), el("dd", { class: upstream.length ? "id" : null,
@@ -2122,7 +2139,9 @@
     try {
       const parts = ph.n === 2 ? await fingerprintResults()
         : ph.n === 3 ? await roiResults()
-        : ph.n === 4 ? await shortlistResults(byStage) : [];
+        : ph.n === 4 ? await shortlistResults(byStage)
+        : ph.n === 5 ? await registrationResults(byStage)
+        : ph.n === 6 ? await simulationResults(byStage) : [];
       if (token === phases.token) box.replaceChildren(...parts.filter(Boolean));
     } catch (err) {
       if (token === phases.token) box.replaceChildren(el("p", { class: "phase-error", text: err.message }));
@@ -2474,13 +2493,358 @@
       weaker: ["warn", "quality: weaker"], much_weaker: ["critical", "quality: much weaker"] }[p.verdict] || ["neutral", p.verdict];
     return el("span", { class: `pill ${cls}`, title: p.text, text });
   }
-  const inFilter = (c, f) => f === "all" || (f === "parity" ? atParity(c) : f === "cloud" ? !!c.cloud : optionKind(c) === f);
+  // A model a real serving simulator (Vidur or LLMServingSim) can exercise is kept visible under every filter --
+  // it has no quality rating at all, so it can never pass the "parity" chip on its own merits, and hiding it there
+  // (the default whenever any rated option exists) would defeat the whole reason it's offered: to always be
+  // lockable for Stage 5/6, whatever else ranks ahead of it.
+  const inFilter = (c, f) => !!c.simulatable || f === "all" ||
+    (f === "parity" ? atParity(c) : f === "cloud" ? !!c.cloud : optionKind(c) === f);
   const listStates = new Map();  // workload -> {filter, sort}: kept across re-renders, separate per workload
   const optionKind = (c) => (c.kind === "managed_endpoint" ? "managed_endpoint" : c.kind === "self_host"
     ? (c.acquisition === "serverless" ? "serverless" : "dedicated") : "baseline");
   const ACQ_WORDS = { per_token: "per token", on_demand: "rented on demand", autoscaled: "rented, autoscaled", spot: "spot (interruptible)",
     reserved_1y: "reserved 1 year", reserved_3y: "reserved 3 years", serverless: "per second", buy: "bought", hybrid: "owned base + rented peaks", api: "today's API" };
 
+  // Polls a job until it finishes. Events (the pipeline's step log) are committed by the worker only once the job
+  // ends, so while it runs this can only report elapsed time, never live steps -- the step log appears all at once
+  // when `onDone` fires. Returns a stop() to cancel if the view is torn down first.
+  function pollJob(jobId, { onTick, onDone }) {
+    let stopped = false;
+    const started = Date.now();
+    const tick = async () => {
+      if (stopped) return;
+      try {
+        const job = await api(`/api/jobs/${jobId}`);
+        if (job.status === "succeeded" || job.status === "failed") { onDone(job); return; }
+        onTick({ elapsed_s: (Date.now() - started) / 1000, status: job.status });
+        setTimeout(tick, 1500);
+      } catch (err) { if (!stopped) onDone(null, err); }
+    };
+    tick();
+    return () => { stopped = true; };
+  }
+  async function lastJob(stageView) {
+    if (!stageView || !stageView.latest_run || !stageView.latest_run.job_id) return null;
+    if (!["succeeded", "failed"].includes(stageView.latest_run.status)) return null;
+    try { return await api(`/api/jobs/${stageView.latest_run.job_id}`); } catch { return null; }
+  }
+  function runningBanner(elapsed_s, note) {
+    return el("div", { class: "verdict active" },
+      el("strong", { text: `Running… ${elapsed_s.toFixed(0)}s` }),
+      el("span", { text: note }));
+  }
+  // The pipeline's step log, from the job's events (visible once the run has finished).
+  function pipelineLog(job) {
+    if (!job || !(job.events || []).length) return null;
+    const steps = job.events.filter((e) => e.kind === "progress");
+    return el("details", { class: "bill subtle" },
+      el("summary", {}, chevron(), el("span", { text: `Pipeline (${steps.length} steps)` })),
+      el("ol", { class: "plain phase-runs" }, steps.map((e) =>
+        el("li", { class: "phase-run" }, el("div", { class: "phase-run-head" },
+          el("span", { class: "seen", text: formatDate(e.at) }), el("span", { text: e.message }))))));
+  }
+
+  // Stage 5: the locked decision picked up automatically, with every setting the registration run will use.
+  function runningPanel(stageView, note) {
+    if (!stageView || !stageView.latest_run || !["queued", "running"].includes(stageView.latest_run.status) || !stageView.latest_run.job_id) return null;
+    const banner = runningBanner(0, note);
+    pollJob(stageView.latest_run.job_id, {
+      onTick: ({ elapsed_s }) => { banner.querySelector("strong").textContent = `Running… ${elapsed_s.toFixed(0)}s`; },
+      onDone: () => renderPhases(),
+    });
+    return banner;
+  }
+  async function registrationResults(byStage) {
+    const running = runningPanel(byStage.registered, "Registering, sizing your configuration to the traffic peak…");
+    const first = await api(`/api/projects/${served.project.id}/registration`);
+    if (!first.plan) return [running, el("p", { class: "callout warn", text: first.reason || "Lock a candidate in phase 4 first: registration uses what was locked." })];
+    const box = el("div", { class: "reg" });
+    const candidateId = first.plan.selected && first.plan.selected.candidate_id;
+    if (candidateId !== pendingConfig.for) { pendingConfig.registered = null; pendingConfig.for = candidateId; }
+    if (first.plan.path !== "hardware") pendingConfig.registered = null;  // nothing to configure; never carry a stale one
+    const state = { config: first.plan.config || null };
+    if (first.plan.config) { pendingConfig.registered = first.plan.config; pendingConfig.for = candidateId; }
+    const show = (d) => box.replaceChildren(...registrationView(d, byStage, state, async (config) => {
+      try {
+        state.config = config;
+        pendingConfig.registered = config;
+        pendingConfig.for = candidateId;
+        show(config ? await api(`/api/projects/${served.project.id}/registration/estimate`, { method: "POST", body: JSON.stringify({ config }) })
+          : await api(`/api/projects/${served.project.id}/registration`));
+      } catch (err) { toast(err.message); }
+    }).filter(Boolean));
+    show(first);
+    return [running, box, pipelineLog(await lastJob(byStage.registered))];
+  }
+  function registrationView(d, byStage, state, estimate) {
+    const p = d.plan, s = p.selected;
+    const stat = (label, value, sub = "", cls = "") => el("div", { class: `rt-stat ${cls}` },
+      el("span", { class: "rt-label", text: label }), el("span", { class: "num rt-value", text: value ?? "n/a" }), sub ? el("span", { class: "rt-sub", text: sub }) : null);
+    const n1 = (v, f = 1) => (typeof v === "number" ? v.toFixed(f) : "n/a");
+    const out = [staleBanner(d.freshness),
+      el("div", { class: "verdict good" },
+        el("strong", { text: `Auto-selected from your Stage 4 lock: ${s.model} on ${s.provider}` }),
+        el("span", { text: `${optionTitle(s)} · ${ACQ_WORDS[s.acquisition] || s.acquisition} · replaces ${s.replaces || "your current model"}` }),
+        el("span", { class: "seen id", text: `Locked ${formatDate(p.from_lock.locked_at)} · signature verified · ${p.measured ? "measured" : "planned: nothing has been run on hardware"} · tier ${String(p.tier).split("_")[0]}` }))];
+    out.push(section("Model",
+      el("div", { class: "rt-stats" },
+        stat("Model", s.model, s.hf_id || ""),
+        stat("Parameters", s.params_total_b ? `${s.params_total_b}B` : "n/a", s.mixture_of_experts ? `${s.params_active_b}B active (mixture of experts)` : "dense"),
+        stat("Context window", s.context_tokens ? `${s.context_tokens.toLocaleString()} tokens` : "n/a", s.license ? `license: ${s.license}` : ""),
+        stat("Workload", s.workload || "n/a", `${big(p.traffic.requests_per_month)} requests a month`))));
+    if (p.path === "hardware") {
+      out.push(gpuConfigForm(p, byStage, state, estimate));
+      out.push(section(`Hardware${p.configured_by ? " (your configuration)" : " (as locked)"}: up to ${p.max_gpus} GPU${p.max_gpus === 1 ? "" : "s"} at peak`,
+        ...p.hardware.map((h) => el("article", { class: "option" },
+          el("div", { class: "option-top" }, el("div", { class: "option-title" },
+            el("span", { class: "option-kind", text: `${h.acquisition} · ${h.provider}` }),
+            el("span", { class: "option-name", translate: "no", text: `${h.gpus_per_replica}× ${h.gpu} · ${h.precision}` }),
+            el("span", { class: "option-how", text: [h.instance_type, h.region, h.vendor].filter(Boolean).join(" · ") }))),
+          el("div", { class: "rt-stats" },
+            stat("GPU", h.gpu, `${h.vram_gb || "?"} GB each · ${h.gpus_per_replica} per replica`),
+            stat("Max GPUs at peak", String(h.max_gpus ?? "n/a"), `${h.peak_replicas ?? "?"} replicas`),
+            stat("Price", h.usd_per_gpu_hour != null ? `$${h.usd_per_gpu_hour}/GPU-hour` : "n/a", h.acquisition),
+            stat("Batch size", h.serving.batch_size != null ? String(h.serving.batch_size) : "n/a", `memory allows up to ${h.serving.max_batch_size ?? "?"}`),
+            stat("TTFT (p95 prompt)", h.serving.ttft_ms != null ? `${n1(h.serving.ttft_ms, 0)} ms` : "n/a", `SLO ${p.slo.ttft_ms} ms`),
+            stat("TPOT", h.serving.tpot_ms != null ? `${n1(h.serving.tpot_ms)} ms/token` : "n/a", `SLO ${p.slo.tpot_ms} ms`),
+            stat("Throughput per replica", h.serving.requests_per_s_per_replica != null ? `${n1(h.serving.requests_per_s_per_replica, 2)} req/s` : "n/a", `${n1(h.serving.output_tokens_per_s_per_replica, 0)} output tokens/s`),
+            stat("Memory", `${n1(h.serving.weights_gb)} GB weights`, `${n1(h.serving.kv_gb_per_sequence, 3)} GB KV cache per sequence`)),
+          el("p", { class: "phase-note", text: `Replicas: ${h.replicas_basis}. ${h.serving.fits === false ? `Doesn't fit: ${h.serving.reason}` : ""}` })))));
+    }
+    const cost = p.cost.usd_per_month, lat = p.latency;
+    out.push(section("Cost and latency",
+      el("div", { class: "rt-stats" },
+        stat("Monthly cost", cost && cost.p50 != null ? usd(cost.p50) : "n/a", cost ? `range ${range(cost)}` : "", "accent"),
+        stat("Of which hardware / tokens", p.cost.infra_usd_per_month != null ? usd(p.cost.infra_usd_per_month) : "n/a", `engineering and ops ${p.cost.ops_usd_per_month != null ? usd(p.cost.ops_usd_per_month) : "n/a"}`),
+        stat("Saving vs the API", p.cost.saving_vs_api_usd_per_month ? usd(p.cost.saving_vs_api_usd_per_month.p50) : "n/a", "a month, at the middle estimate", "good"),
+        p.path === "hardware"
+          ? stat("Latency (estimate)", lat.e2e_p50_ms != null ? `${(lat.e2e_p50_ms / 1000).toFixed(1)} s end to end` : "n/a", `TTFT ${n1(lat.ttft_p95_ms, 0)} ms · TPOT ${n1(lat.tpot_ms)} ms${lat.meets_slo === null ? "" : lat.meets_slo ? " · meets SLO" : " · misses SLO"}`)
+          : stat("Latency", "measured by the probe", lat.source))));
+    const b = p.benchmark;
+    const quote = el("p", { class: "callout", text: b.quote_usd != null ? `Estimated cost of the ${b.kind === "probe" ? "probe" : "registration run"}: ${usd(b.quote_usd)}. ${b.quote_basis}.` : "No quote: a price or a rate is missing." });
+    const points = b.kind === "probe"
+      ? table(["Load point", "Requests/s", "Requests", "Minutes"], b.load_points.map((r) => [r.label, n1(r.rps, 2), String(r.requests), n1(r.duration_min, 2)]))
+      : (b.pools || []).map((pool) => el("div", {}, el("p", { class: "phase-note", text: `${pool.gpu}: ${n1(pool.gpu_hours, 2)} GPU-hours${pool.usd != null ? `, ${usd(pool.usd)}` : ""}` }),
+        table(["Load point", "Total req/s", "Per replica req/s", "Replica busy", "Requests", "Minutes"], pool.load_points.map((r) => [r.label, n1(r.rps, 2), n1(r.per_replica_rps, 2),
+          r.busy_share != null ? `${Math.round(r.busy_share * 100)}%` : "n/a", String(r.requests), n1(r.duration_min, 2)]))));
+    out.push(section(b.kind === "probe" ? "Probe plan" : "Benchmark plan", quote, points, el("p", { class: "phase-note", text: `Trace: ${b.trace}. Load points are quartiles of your own hourly load curve, up to the peak.` })));
+    out.push(el("ul", { class: "plain notes" }, p.caveats.map((c) => el("li", { text: c }))));
+    return out;
+  }
+  // The GPU configuration, editable: pick the accelerator, how many per replica, precision, batch size and GPU cap; the
+  // plan re-estimates serving, sizing and cost for it. "Register with this" starts the stage with it.
+  function gpuConfigForm(p, byStage, state, estimate) {
+    const opts = p.gpu_options || [];
+    const locked = (p.locked_hardware || [])[0] || {};
+    const cur = p.config || {};
+    const gpu = cur.gpu || locked.gpu, prec = cur.precision || locked.precision;
+    const gpuSel = el("select", { class: "field", "aria-label": "GPU" }, opts.map((o) =>
+      el("option", { value: o.id, selected: o.id === gpu ? true : null,
+        text: `${o.id} · ${o.vram_gb} GB · ${o.vendor}${o.id === locked.gpu ? " (locked)" : ""}${o.vidur_ready ? " · Vidur-ready" : ""}` })));
+    const precSel = el("select", { class: "field", "aria-label": "Precision" });
+    const fillPrec = () => {
+      const o = opts.find((x) => x.id === gpuSel.value);
+      const keep = precSel.value || prec;
+      precSel.replaceChildren(...((o && o.precisions) || ["bf16"]).map((x) => el("option", { value: x, text: x, selected: x === keep ? true : null })));
+    };
+    gpuSel.addEventListener("change", fillPrec); fillPrec();
+    const num = (label, key, ph, val) => {
+      const input = el("input", { class: "field", type: "number", min: "1", step: key === "usd_per_gpu_hour" ? "0.01" : "1", placeholder: ph, value: val ?? "", "aria-label": label });
+      return [el("label", { class: "rt-field" }, el("span", { text: label }), input), input, key];
+    };
+    const fields = [
+      num("GPUs per replica", "gpus_per_replica", "1", cur.gpus_per_replica ?? locked.gpus_per_replica),
+      num("Max batch size", "batch_size", `up to ${locked.serving ? locked.serving.max_batch_size : "?"}`, cur.batch_size),
+      num("Max GPUs (cap)", "max_gpus", "sized to the peak", cur.max_gpus),
+      num("Price per GPU-hour", "usd_per_gpu_hour", "cheapest on-demand", cur.usd_per_gpu_hour)];
+    const read = () => {
+      const c = { gpu: gpuSel.value, precision: precSel.value };
+      for (const [, input, key] of fields) if (input.value !== "") c[key] = Number(input.value);
+      return c;
+    };
+    const canRun = byStage.registered && byStage.registered.can_start;
+    const sug = p.suggested_config;
+    const applySuggestion = () => {
+      gpuSel.value = sug.gpu; fillPrec(); precSel.value = sug.precision;
+      for (const [, input, key] of fields) input.value = key === "gpus_per_replica" ? sug.gpus_per_replica : "";
+      estimate(read());
+    };
+    const suggestion = sug ? el("div", { class: "verdict good" },
+      el("strong", { text: `Suggested: ${sug.gpus_per_replica}× ${sug.gpu} · ${sug.precision}` }),
+      el("span", { text: `$${sug.usd_per_gpu_hour}/GPU-hour (${sug.rate_source}) · TTFT ${sug.ttft_ms} ms · TPOT ${sug.tpot_ms} ms · ${sug.why}` }),
+      el("div", {}, el("button", { class: "button small", type: "button", onclick: applySuggestion }, "Use this")))
+      : el("p", { class: "phase-note", text: "No suggestion: no priced GPU both fits this model and has a known rate in the locked snapshots." });
+    return el("details", { class: "bill section-details", open: true },
+      el("summary", {}, chevron(), el("span", { text: "GPU configuration: change it and see the cost and latency" })),
+      el("p", { class: "phase-note", text: "Starts from what you locked. Change any setting and the serving speed, GPUs needed, latency and cost are re-estimated. Leave a box empty to let Orbis size it. A GPU marked “Vidur-ready” means Stage 6 can really simulate this model there — nothing is picked for you; pick it yourself to try it." }),
+      suggestion,
+      el("div", { class: "rt-controls" },
+        el("label", { class: "rt-field" }, el("span", { text: "GPU" }), gpuSel),
+        el("label", { class: "rt-field" }, el("span", { text: "Precision" }), precSel),
+        ...fields.map((f) => f[0])),
+      el("div", { class: "rt-controls" },
+        el("button", { class: "button small", type: "button", onclick: () => estimate(read()) }, "Estimate"),
+        el("button", { class: "button small", type: "button", disabled: !canRun, title: canRun ? null : "Registration can start once the lock is current",
+          onclick: async () => { try { await startStage(byStage.registered, { config: read() }); } catch (err) { toast(err.message); } } }, "Register with this configuration"),
+        p.configured_by ? el("button", { class: "button small", type: "button", onclick: () => estimate(null) }, "Back to what was locked") : null),
+      el("p", { class: "phase-note", text: p.configured_by ? "This configuration is what \u201cRun Registered again\u201d above will use." : "\u201cRun Registered again\u201d above uses what was locked, unless you estimate a configuration here first." }),
+      p.configured_by ? configCompare(p) : null);
+  }
+  // The person's configuration beside what was locked.
+  function configCompare(p) {
+    const a = p.locked_hardware[0], b = p.hardware[0];
+    if (!a || !b) return null;
+    const f = (v, d = 0, unit = "") => (typeof v === "number" ? `${v.toFixed(d)}${unit}` : "n/a");
+    const rows = [
+      ["GPU", `${a.gpus_per_replica}× ${a.gpu} ${a.precision}`, `${b.gpus_per_replica}× ${b.gpu} ${b.precision}`],
+      ["Batch size", `${a.serving.batch_size ?? "n/a"} of ${a.serving.max_batch_size ?? "?"}`, `${b.serving.batch_size ?? "n/a"} of ${b.serving.max_batch_size ?? "?"}`],
+      ["TTFT", f(a.serving.ttft_ms, 0, " ms"), f(b.serving.ttft_ms, 0, " ms")],
+      ["TPOT", f(a.serving.tpot_ms, 1, " ms"), f(b.serving.tpot_ms, 1, " ms")],
+      ["Requests/s per replica", f(a.serving.requests_per_s_per_replica, 2), f(b.serving.requests_per_s_per_replica, 2)],
+      ["GPUs at peak", String(a.max_gpus ?? "n/a"), `${b.max_gpus ?? "n/a"} (${b.needed_replicas_for_peak ?? "?"} replicas needed for the peak)`],
+      ["Price per GPU-hour", a.usd_per_gpu_hour != null ? `$${a.usd_per_gpu_hour}` : "n/a", b.usd_per_gpu_hour != null ? `$${b.usd_per_gpu_hour} (${b.rate_source})` : b.rate_source],
+      ["Monthly cost", usd(p.cost.usd_per_month.p50) + " (shortlist, as locked)", b.usd_per_month_always_on != null ? `${usd(b.usd_per_month_always_on)} (always on)` : "n/a"]];
+    const notes = [];
+    if (b.serving.fits === false) notes.push(el("p", { class: "callout warn", text: `This configuration can't run the model: ${b.serving.reason}.` }));
+    if (b.carries_peak === false) notes.push(el("p", { class: "callout warn", text: `The GPU cap carries ${f(b.capacity_rps, 1)} requests/s, short of the ${f(b.peak_rps, 1)} peak (with headroom): requests would queue at peak.` }));
+    notes.push(el("p", { class: "phase-note", text: `Cost for your configuration: ${b.cost_basis}. It isn't directly comparable with the shortlist's figure, which prices the locked way of buying (${a.acquisition}).` }));
+    return el("div", {}, table(["", "As locked", "Your configuration"], rows), ...notes);
+  }
+  // Stage 6: runs Vidur (github.com/microsoft/vidur, MIT) on the locked model/GPU, on a trace sampled from this
+  // workload's own measured request sizes. Refuses honestly when Vidur has no real profile for the exact model and
+  // GPU rather than approximate one; never invents a number.
+  // The source string carries its github.com URL for data/API provenance; the UI shows attribution without a
+  // clickable/visible link, per the person's own call on what their frontend shows.
+  function shortSource(s) { return (s || "").replace(/,\s*github\.com\/\S+,/, ","); }
+  async function simulationResults(byStage) {
+    const running = runningPanel(byStage.simulated, "Running Vidur: a few minutes the first time it sees this model/GPU pair, seconds after.");
+    const d = await api(`/api/projects/${served.project.id}/simulation`);
+    const job = await lastJob(byStage.simulated);
+    const canRun = byStage.simulated && byStage.simulated.can_start;
+    const compareBtn = (n) => el("button", { class: "button small", type: "button", disabled: !canRun,
+      title: canRun ? null : "Simulated can start once Registered is current",
+      onclick: async () => { try { await startStage(byStage.simulated, { mode: "compare", limit: n }); } catch (err) { toast(err.message); } } },
+      `Compare top ${n}`);
+    const compareBtns = el("div", { class: "rt-controls" }, compareBtn(3), compareBtn(10),
+      el("span", { class: "phase-note", text: "Each new (model, GPU) pair costs real CPU minutes the first time; more candidates on the same GPU (different precision/TP) stay cheap." }));
+    if (!d.result) {
+      pendingConfig.simulated = null; pendingConfig.simulatedFor = null;
+      const head = el("p", { class: "callout warn", text: d.reason || "Run Registered first: Simulated picks it up." });
+      return [running, head, compareBtns, pipelineLog(job)];
+    }
+    const r = d.result;
+    // Remember this result's mode/limit for the header's generic "Run again" button, but only while it's for the
+    // same locked candidate -- a new lock invalidates it, same rule as the registered config above.
+    if (r.candidate_id !== pendingConfig.simulatedFor) {
+      pendingConfig.simulated = r.mode === "compare" ? { mode: "compare", limit: r.limit } : null;
+      pendingConfig.simulatedFor = r.candidate_id;
+    }
+    if (!r.available) {
+      return [running,
+        el("div", { class: "verdict warn" }, el("strong", { text: `Not simulated: ${r.model} on ${r.provider || ""}` }), el("span", { text: r.reason })),
+        compareBtns, pipelineLog(job)];
+    }
+    if (r.mode === "compare") return [running, ...compareResults(r, job), compareBtns];
+    const res = r.results, slo = r.slo;
+    const ms = (v) => (v ? `${v.p50.toFixed(0)} ms (p10 ${v.p10.toFixed(0)} – p90 ${v.p90.toFixed(0)})` : "n/a");
+    const s2 = (v) => (v ? `${v.p50.toFixed(2)} s (p10 ${v.p10.toFixed(2)} – p90 ${v.p90.toFixed(2)})` : "n/a");
+    const stat = (label, value, sub = "") => el("div", { class: "rt-stat" },
+      el("span", { class: "rt-label", text: label }), el("span", { class: "num rt-value", text: value }), sub ? el("span", { class: "rt-sub", text: sub }) : null);
+    const tone = slo && slo.meets_slo === false ? "warn" : r.capacity_note ? "warn" : "good";
+    const cmp = r.compared_to;
+    return [running,
+      el("div", { class: `verdict ${tone}` },
+        el("strong", { text: `Simulated: ${r.model} on ${r.provider}${r.workload ? ` (${r.workload})` : ""}` }),
+        el("span", { text: `${r.vidur_model} on ${r.vidur_device}, TP${r.tensor_parallel}, ${r.replicas} replica(s) — ${res.requests} requests replayed` }),
+        el("span", { class: "seen id", text: `${shortSource(r.source)} · ${formatDate(r.generated_at)}` })),
+      cmp ? el("p", { class: `callout ${cmp.is_suggested ? "" : "warn"}`, text: cmp.is_suggested
+        ? "This is Stage 5's own recommended configuration (cheapest that fits and meets your SLO, by the roofline estimate)."
+        : cmp.note }) : null,
+      slo ? el("p", { class: `callout ${slo.meets_slo === false ? "warn" : ""}`, text:
+        `${slo.meets_slo === false ? "Misses" : "Meets"} your SLO on the simulated p90` +
+        (slo.ttft_ok === false ? ` — TTFT p90 exceeds ${slo.slo_ttft_ms} ms` : "") +
+        (slo.tpot_ok === false ? ` — TPOT p90 exceeds ${slo.slo_tpot_ms} ms` : "") + `. ${slo.basis}.` }) : null,
+      r.capacity_note ? el("p", { class: "callout warn", text: r.capacity_note + "." }) : null,
+      el("div", { class: "rt-stats" },
+        stat("TTFT", ms(res.ttft_ms), "time to first token"),
+        stat("TPOT", ms(res.tpot_ms), "time per output token"),
+        stat("End to end", s2(res.e2e_s), "arrival to last token"),
+        stat("Scheduling delay", s2(res.scheduling_delay_s), "queued before it started")),
+      res.throughput || res.resource_behavior ? el("div", { class: "rt-stats" },
+        res.throughput ? stat("Throughput", `${res.throughput.output_tokens_per_s.toLocaleString()} output tok/s`, `${res.throughput.requests_per_s.toFixed(2)} req/s · ${res.throughput.basis}`) : null,
+        res.resource_behavior && res.resource_behavior.gpu_memory_pct ? stat("Peak GPU memory", `${res.resource_behavior.gpu_memory_pct.max}%`, "of device VRAM, Vidur's own figure") : null,
+        res.resource_behavior && res.resource_behavior.model_flops_utilization_pct ? stat("Peak MFU", `${res.resource_behavior.model_flops_utilization_pct.max}%`, "model FLOPs utilization") : null,
+        res.resource_behavior && res.resource_behavior.gpu_busy_pct ? stat("Peak GPU busy", `${res.resource_behavior.gpu_busy_pct.max}%`, "share of time serving a batch") : null) : null,
+      res.sample_requests.length ? el("details", { class: "bill subtle" },
+        el("summary", {}, chevron(), el("span", { text: `Sample requests (${res.sample_requests.length} of ${res.requests})` })),
+        table(["Prefill tokens", "Decode tokens", "TTFT (ms)", "End to end (s)"],
+          res.sample_requests.map((x) => [String(x.prefill_tokens), String(x.decode_tokens), x.ttft_ms.toFixed(1), x.e2e_s.toFixed(2)]))) : null,
+      el("p", { class: "phase-note", text: `${r.trace_basis}. ${r.caveat}` }),
+      compareBtns,
+      pipelineLog(job)];
+  }
+  // Compare mode: up to MAX_COMPARE_CANDIDATES configurations, each really run through Vidur, ranked by cost among
+  // those that meet the SLO on Vidur's own numbers.
+  function compareResults(r, job) {
+    if (!r.candidates.length) return [el("p", { class: "callout warn", text: "No candidates were generated." })];
+    const ms = (v) => (v ? `${v.p50.toFixed(0)} ms (p10 ${v.p10.toFixed(0)} – p90 ${v.p90.toFixed(0)})` : "n/a");
+    const s2 = (v) => (v ? `${v.p50.toFixed(2)} s (p10 ${v.p10.toFixed(2)} – p90 ${v.p90.toFixed(2)})` : "n/a");
+    const stat = (label, value, sub = "") => el("div", { class: "rt-stat" },
+      el("span", { class: "rt-label", text: label }), el("span", { class: "num rt-value", text: value }), sub ? el("span", { class: "rt-sub", text: sub }) : null);
+    const head = ["", "Config", "$/month", "TTFT p50", "TPOT p50", "Throughput", "Peak mem", "SLO", "Capacity"];
+    const rows = r.candidates.map((c, i) => {
+      const res = c.available ? c.results : null;
+      const t = res && res.throughput, rb = res && res.resource_behavior;
+      return [c.recommended ? el("strong", { text: "★ best" }) : String(i + 1),
+        `${c.gpus_per_replica}× ${c.gpu} · ${c.precision} (${c.replicas ?? "?"} replicas)`,
+        c.usd_per_month != null ? usd(c.usd_per_month) : "n/a",
+        res && res.ttft_ms ? `${res.ttft_ms.p50.toFixed(0)} ms` : "n/a",
+        res && res.tpot_ms ? `${res.tpot_ms.p50.toFixed(1)} ms` : "n/a",
+        t ? `${t.output_tokens_per_s.toLocaleString()} tok/s` : "n/a",
+        rb && rb.gpu_memory_pct ? `${rb.gpu_memory_pct.max}%` : "n/a",
+        c.available ? (c.slo ? (c.slo.meets_slo === false ? el("span", { class: "pill warn", text: "misses" }) : el("span", { class: "pill good", text: "meets" })) : "n/a")
+          : el("span", { class: "pill critical", title: c.reason, text: "failed" }),
+        c.available && c.capacity_note ? el("span", { class: "pill warn", title: c.capacity_note, text: "under-provisioned" }) : (c.available ? "ok" : "–")];
+    });
+    // The full performance matrix per candidate, same shape as the single-run view -- not just the summary
+    // columns above -- so comparing doesn't trade away the detail a single simulation gives you.
+    const details = r.candidates.map((c, i) => {
+      const res = c.available ? c.results : null;
+      const label = `${c.recommended ? "★ " : ""}${i + 1}. ${c.gpus_per_replica}× ${c.gpu} · ${c.precision}`;
+      if (!c.available) return el("details", { class: "bill subtle" },
+        el("summary", {}, chevron(), el("span", { text: label })),
+        el("p", { class: "callout warn", text: c.reason }));
+      return el("details", { class: "bill subtle" },
+        el("summary", {}, chevron(), el("span", { text: label })),
+        el("div", { class: "rt-stats" },
+          stat("TTFT", ms(res.ttft_ms), "time to first token"),
+          stat("TPOT", ms(res.tpot_ms), "time per output token"),
+          stat("End to end", s2(res.e2e_s), "arrival to last token"),
+          stat("Scheduling delay", s2(res.scheduling_delay_s), "queued before it started")),
+        res.throughput || res.resource_behavior ? el("div", { class: "rt-stats" },
+          res.throughput ? stat("Throughput", `${res.throughput.output_tokens_per_s.toLocaleString()} output tok/s`, `${res.throughput.requests_per_s.toFixed(2)} req/s · ${res.throughput.basis}`) : null,
+          res.resource_behavior && res.resource_behavior.gpu_memory_pct ? stat("Peak GPU memory", `${res.resource_behavior.gpu_memory_pct.max}%`, "of device VRAM, Vidur's own figure") : null,
+          res.resource_behavior && res.resource_behavior.model_flops_utilization_pct ? stat("Peak MFU", `${res.resource_behavior.model_flops_utilization_pct.max}%`, "model FLOPs utilization") : null,
+          res.resource_behavior && res.resource_behavior.gpu_busy_pct ? stat("Peak GPU busy", `${res.resource_behavior.gpu_busy_pct.max}%`, "share of time serving a batch") : null) : null,
+        res.sample_requests.length ? table(["Prefill tokens", "Decode tokens", "TTFT (ms)", "End to end (s)"],
+          res.sample_requests.map((x) => [String(x.prefill_tokens), String(x.decode_tokens), x.ttft_ms.toFixed(1), x.e2e_s.toFixed(2)])) : null);
+    });
+    return [
+      el("div", { class: "verdict good" },
+        el("strong", { text: `Configuration comparison: ${r.model}${r.workload ? ` (${r.workload})` : ""}` }),
+        el("span", { text: `${r.candidates.length} of up to ${r.limit} requested candidate(s) actually run through real Vidur simulation -- the cheapest, SLO-feasible configurations for this model, by the roofline pre-filter (orbis.platform.registration.rank_configs)` }),
+        el("span", { class: "seen id", text: `${shortSource(r.source)} · ${formatDate(r.generated_at)}` })),
+      table(head, rows),
+      el("div", { class: "result-section" }, el("h4", { class: "result-title", text: "Performance matrix per candidate" }), ...details),
+      el("p", { class: "phase-note", text: `${r.ranking_basis}. ${r.caveat}` }),
+      pipelineLog(job)];
+  }
+
+  const routingStates = new Map();  // workload -> { model, share }: the routing view's choices
+  // The GPU configuration last estimated/run in Stage 5, so the header's generic "Run again" button doesn't
+  // silently drop it -- but only while it's for the SAME locked candidate; a new lock invalidates it (a config
+  // chosen for one model/GPU means nothing against a different, possibly managed-endpoint, decision).
+  const pendingConfig = { registered: null, for: null, simulated: null, simulatedFor: null };
   async function shortlistResults(byStage) {
     const [{ shortlist, freshness }, { lock }, checks] = await Promise.all([
       api(`/api/projects/${served.project.id}/shortlist`), api(`/api/projects/${served.project.id}/lock`),
@@ -2501,9 +2865,188 @@
       text: `Run past the breakeven gate (ROI-assessed said ${shortlist.gate.roi_verdict}). Reason given: ${shortlist.gate.override_reason}` }));
     const canLock = byStage.locked && byStage.locked.can_start;
     out.push(qualityCheckPanel(shortlist, checks));
-    for (const g of shortlist.groups) out.push(optionGroup(g, canLock, byStage));
+    for (const g of shortlist.groups) { out.push(taskPanel(g)); out.push(routingPanel(g)); out.push(flipPanel(g)); out.push(optionGroup(g, canLock, byStage)); }
     if ((shortlist.notes || []).length) out.push(el("ul", { class: "plain notes" }, shortlist.notes.map((n) => el("li", { text: n }))));
     return out;
+  }
+
+  // Which models suit the task this workload does, and where each option is strong or weak.
+  function taskPanel(g) {
+    const t = g.task;
+    if (!t) return el("div");
+    const pct = (p) => (typeof p !== "number" ? null : p < 0.5 ? `bottom ${Math.max(1, Math.round(p * 100) || 1)}%` : `top ${Math.max(1, Math.round((1 - p) * 100))}%`);
+    const rows = t.suggestions.map((s) => [
+      s.label,
+      s.models.length ? s.models.map((m) => [el("span", { translate: "no", text: m.model }), pct(m.percentile) ? ` (${pct(m.percentile)})` : "", " "]).flat()
+        : "no option on this shortlist is measured for it",
+      pct(s.today_percentile) ? `${g.frontier_model}: ${pct(s.today_percentile)}` : "–"]);
+    return el("details", { class: "bill section-details", open: true },
+      el("summary", {}, chevron(), el("span", { text: `Best models for what this workload does: ${g.workload}` })),
+      el("p", { class: "phase-note", text: `${t.why}.` }),
+      table(["Use case", "Best on this shortlist", "What you run today"], rows),
+      el("p", { class: "phase-note", text: `${t.caveat} "Top N%" is the share of tracked models that score higher.` }));
+  }
+  // Smart routing: a cascade that sends the easy share of requests to a cheap model and keeps the rest on today's.
+  // Everything shown comes from the server's plan: measured sizes, benchmark parity, priced sources. Nothing is a fixed grid.
+  function routingPanel(g) {
+    const r = g.routing;
+    if (!r) return el("div");
+    const head = el("summary", {}, chevron(), el("span", { text: `Smart routing: send the easy requests to a cheaper model: ${g.workload}` }));
+    if (!r.available) {
+      return el("details", { class: "bill section-details", open: true }, head,
+        el("p", { class: "callout warn", text: `No routing plan: ${r.reason}.` }),
+        r.instead ? el("div", { class: "rt-stats" },
+          el("div", { class: "rt-stat" }, el("span", { class: "rt-label", text: "Today" }), el("span", { class: "num rt-value", text: usd(r.today_usd_per_month) }), el("span", { class: "rt-sub", text: "per month" })),
+          el("div", { class: "rt-stat good" }, el("span", { class: "rt-label", text: "Switch everything to the cheapest option" }), el("span", { class: "num rt-value", text: usd(r.best_single_usd_per_month) }),
+            el("span", { class: "rt-sub", text: `saves ${usd(r.today_usd_per_month - r.best_single_usd_per_month)} per month` }))) : null,
+        r.instead ? el("p", { class: "phase-note", text: r.instead }) : null,
+        (r.skipped || []).length ? el("ul", { class: "plain notes" }, r.skipped.map((n) => el("li", { text: n }))) : null);
+    }
+    const state = routingStates.get(g.workload) || routingStates.set(g.workload, { model: r.recommended, pct: null }).get(g.workload);
+    const body = el("div", { class: "rt" });
+    const draw = () => {
+      const opt = r.options.find((o) => o.model === state.model) || r.options[0];
+      if (state.pct === null || state.pct > opt.parity.max_share_pct || state.model !== opt.model) state.pct = opt.recommended_pct;
+      state.model = opt.model;
+      const step = opt.curve.find((s) => s.pct === state.pct) || opt.curve[opt.curve.length - 1];
+      const pct = step.pct;
+      const stat = (label, value, sub, cls = "") => el("div", { class: `rt-stat ${cls}` },
+        el("span", { class: "rt-label", text: label }), el("span", { class: "num rt-value", text: value }), el("span", { class: "rt-sub", text: sub }));
+      const worse = r.best_single_usd_per_month !== null && step.total_usd > r.best_single_usd_per_month;
+      const slider = el("input", { class: "rt-slider", type: "range", min: String(opt.curve[0].pct), max: String(opt.curve[opt.curve.length - 1].pct), step: "1",
+        value: String(pct), "aria-label": "Share of requests sent to the cheap model",
+        oninput: (e) => { state.pct = Number(e.target.value); draw(); } });
+      const tone = ["better", "on_par"].includes(opt.verdict) ? "good" : opt.verdict === "mixed" ? "warn" : "critical";
+      const evidence = [...r.evidence.map((e) => [e.what, e.value, e.source]),
+        ["Cheap model's price", `${opt.model} on ${opt.provider}: $${opt.price.input_usd_per_mtok} in / $${opt.price.output_usd_per_mtok} out per M tokens`,
+          `${opt.price.source}, snapshot ${opt.price.snapshot_id}, read ${opt.price.retrieved_at}`],
+        ["Most that can move", `${opt.parity.max_share_pct}% of requests`, `${opt.model} matches or beats today's model on ${opt.parity.matching} of ${opt.parity.counted} counted benchmarks; ${opt.parity.basis}${opt.quality_sources.length ? ` (${opt.quality_sources.join("; ")})` : ""}`],
+        ["Cheap share", `${pct}% of requests = ${(step.token_share * 100).toFixed(1)}% of input tokens`, "integrated from the fitted size distribution; output tokens assumed independent of input size"],
+        ["Cheap model cost", usd(step.easy_usd), "cheap share of tokens x the cheap model's price, plus ops"],
+        ["Cost left on today's model", usd(step.hard_usd), "today's cost x (1 - the cheap share's cost at today's prices)"],
+        ["Saving", `${usd(step.saving_usd)} (${step.saving_pct}%)`, `today ${usd(r.today_usd_per_month)} - routed ${usd(step.total_usd)}`]];
+      body.replaceChildren(...[
+        el("div", { class: "rt-controls" },
+          el("label", { class: "rt-field" }, el("span", { text: "Cheap model" }),
+            el("select", { class: "field", "aria-label": "Cheap model", onchange: (e) => { state.model = e.target.value; state.pct = null; draw(); } },
+              r.options.map((o) => el("option", { value: o.model, text: `${o.model} · ${o.provider}`, selected: o.model === opt.model ? true : null })))),
+          el("div", { class: "rt-field rt-grow" }, el("span", { text: `Requests sent to it: ${pct}%${pct === opt.recommended_pct ? " (most the evidence supports)" : ""}` }), slider),
+          el("span", { class: `pill ${tone}`, title: opt.quality_summary || "", text: `matches today's on ${opt.parity.matching} of ${opt.parity.counted} benchmarks` })),
+        routingCurve(opt, step, r.today_usd_per_month),
+        el("div", { class: "rt-bar", role: "img", "aria-label": `${pct}% of requests to ${opt.model}, ${100 - pct}% stay on ${r.hard_model}` },
+          el("div", { class: "rt-seg easy", style: `flex:${pct}` }, el("span", { text: `${pct}% → ${opt.model}` })),
+          el("div", { class: "rt-seg hard", style: `flex:${100 - pct}` }, el("span", { text: `${100 - pct}% stay on ${r.hard_model}` }))),
+        el("p", { class: "rt-cut", text: `Rule: requests up to about ${step.input_tokens_up_to.toLocaleString()} input tokens go to the cheap model (your median is ${r.request_sizes.input_p50.toLocaleString()}, p95 ${r.request_sizes.input_p95.toLocaleString()}, measured on ${r.request_sizes.n.toLocaleString()} requests). They are ${pct}% of requests but ${(step.token_share * 100).toFixed(1)}% of input tokens.` }),
+        el("div", { class: "rt-stats" },
+          stat("Today", usd(r.today_usd_per_month), `all on ${r.hard_model}`),
+          stat("With routing", usd(step.total_usd), `${usd(step.easy_usd)} cheap + ${usd(step.hard_usd)} ${r.hard_model}`, "accent"),
+          stat("You save", usd(step.saving_usd), `${step.saving_pct}% per month`, "good"),
+          r.best_single_usd_per_month !== null ? stat("Switch everything to the cheapest option", usd(r.best_single_usd_per_month), "no routing") : null),
+        worse ? el("p", { class: "callout", text: "A full switch to the cheapest option costs less than this cascade. Routing is the lower-risk path: your hardest requests stay on the model you trust and only the easy share moves." }) : null,
+        benchmarkMatrix(r),
+        (r.skipped || []).length ? el("p", { class: "phase-note", text: `Not offered: ${r.skipped.join("; ")}.` }) : null,
+        el("details", { class: "bill subtle rt-evidence" },
+          el("summary", {}, chevron(), el("span", { text: "Evidence: every number behind this saving" })),
+          table(["Input", "Value", "Where it comes from"], evidence)),
+        el("p", { class: "phase-note", text: `${r.method} ${r.assumptions.join(" ")} ${r.caveat}` })].filter(Boolean));
+    };
+    draw();
+    return el("details", { class: "bill section-details", open: true }, head,
+      el("p", { class: "phase-note", text: "A cascade keeps the hard share on today's model and routes the easy share to a cheaper one. How many requests can move comes from the benchmark evidence, not a preset." }),
+      body);
+  }
+  // What would change the pick: the traffic and price thresholds where a different option becomes the cheapest.
+  function flipPanel(g) {
+    const f = g.flips;
+    if (!f) return el("div");
+    const head = el("summary", {}, chevron(), el("span", { text: `What would change this decision: ${g.workload}` }));
+    if (!f.available) return el("details", { class: "bill section-details", open: true }, head, el("p", { class: "phase-note", text: f.reason || "Not enough to price the what-ifs." }));
+    const name = (o) => (o.kind === "frontier_api" ? `staying on ${o.model}` : `${o.model} on ${o.provider}`);
+    const rps = (v) => (v >= 10 ? v.toFixed(0) : v >= 1 ? v.toFixed(1) : v.toPrecision(2));
+    const lo = Math.log10(f.horizon[0]), hi = Math.log10(f.horizon[1]);
+    const down = f.traffic.find((t) => t.direction === "down"), up = f.traffic.find((t) => t.direction === "up");
+    const W = 640, H = 92, padX = 14, y = 40, x = (k) => padX + ((Math.log10(k) - lo) / (hi - lo)) * (W - 2 * padX);
+    const ns = "http://www.w3.org/2000/svg";
+    const svg = document.createElementNS(ns, "svg");
+    svg.setAttribute("viewBox", `0 0 ${W} ${H}`); svg.setAttribute("class", "fl-ruler"); svg.setAttribute("role", "img");
+    svg.setAttribute("aria-label", `Your traffic is ${rps(f.current.requests_per_second)} requests per second. ` +
+      [down ? `Below ${rps(down.requests_per_second)} requests per second, ${name(down.to)} is cheapest.` : "", up ? `Above ${rps(up.requests_per_second)} requests per second, ${name(up.to)} is cheapest.` : ""].join(" "));
+    const add = (tag, attrs, text) => { const n = document.createElementNS(ns, tag); for (const [k, v] of Object.entries(attrs)) n.setAttribute(k, v); if (text) n.textContent = text; svg.appendChild(n); return n; };
+    const segs = [[f.horizon[0], down ? down.factor : null, down ? down.to : null], [down ? down.factor : f.horizon[0], up ? up.factor : f.horizon[1], f.pick], [up ? up.factor : null, f.horizon[1], up ? up.to : null]];
+    for (const [a, b, o] of segs) {
+      if (a === null || b === null || o === null) continue;
+      const isPick = o === f.pick;
+      add("rect", { x: x(a), y: y - 11, width: Math.max(x(b) - x(a), 1), height: 22, rx: 6, class: isPick ? "fl-seg pick" : "fl-seg other" });
+      if (x(b) - x(a) > 90) add("text", { x: (x(a) + x(b)) / 2, y: y + 4, class: "fl-seg-label", "text-anchor": "middle" }, name(o).slice(0, 34));
+    }
+    for (const t of f.traffic) {
+      add("line", { x1: x(t.factor), x2: x(t.factor), y1: y - 18, y2: y + 18, class: "fl-flip" });
+      add("text", { x: x(t.factor), y: y + 36, class: "fl-tick", "text-anchor": "middle" }, `${rps(t.requests_per_second)} req/s`);
+    }
+    add("line", { x1: x(1), x2: x(1), y1: y - 22, y2: y + 22, class: "fl-now" });
+    add("circle", { cx: x(1), cy: y - 22, r: 4, class: "fl-now-dot" });
+    add("text", { x: x(1), y: y - 28, class: "fl-now-label", "text-anchor": "middle" }, `you: ${rps(f.current.requests_per_second)} req/s`);
+    add("text", { x: padX, y: H - 4, class: "fl-tick" }, `${rps(f.current.requests_per_second * f.horizon[0])}`);
+    add("text", { x: W - padX, y: H - 4, class: "fl-tick", "text-anchor": "end" }, `${rps(f.current.requests_per_second * f.horizon[1])} req/s`);
+    const lines = [];
+    for (const t of f.traffic) lines.push(el("li", {}, el("strong", { text: t.direction === "down" ? "If traffic falls below " : "If traffic rises above " }),
+      `${rps(t.requests_per_second)} requests/s (${Math.round(t.requests_per_month).toLocaleString()} a month, ${t.factor < 1 ? `${(t.factor * 100).toPrecision(2)}%` : `${t.factor.toPrecision(3)}×`} of today): ${name(t.to)} becomes the cheapest.`));
+    if (!down) lines.push(el("li", { text: `No flip as traffic falls, down to ${f.horizon[0]}× of today.` }));
+    if (!up) lines.push(el("li", { text: `No flip as traffic grows, up to ${f.horizon[1].toLocaleString()}× of today.` }));
+    for (const p of f.prices) lines.push(el("li", {}, el("strong", { text: p.what === "api_falls" ? `If ${p.model}'s API price falls ${Math.abs(p.change_pct)}%: ` : `If ${p.model} on ${p.provider} gets ${p.change_pct}% more expensive: ` }),
+      `${name(p.to)} costs the same.`));
+    return el("details", { class: "bill section-details", open: true }, head,
+      el("p", { class: "phase-note" }, "Pick today: ", el("strong", { text: `${name(f.pick)} at ${usd(f.pick.cost_usd_per_month)} a month` }), `. ${f.rule}.`),
+      el("figure", { class: "fl-fig" }, svg, el("figcaption", { text: "Average requests per second, log scale. The bar shows which option is cheapest at each traffic level." })),
+      el("ul", { class: "plain fl-list" }, lines),
+      el("p", { class: "phase-note", text: `${f.method} ${f.caveat}` }));
+  }
+  // Every benchmark, every suggested model beside the model you run today. Counted ones decide the share that can move.
+  function benchmarkMatrix(r) {
+    const first = r.options.find((o) => (o.benchmarks || []).length);
+    if (!first) return null;
+    const names = new Map();  // benchmark id -> its row (labels, today's score), from any option that has it
+    for (const o of r.options) for (const b of o.benchmarks || []) if (!names.has(b.benchmark)) names.set(b.benchmark, b);
+    const head = ["Benchmark", `${r.hard_model} (today)`, ...r.options.map((o) => o.model)];
+    const rows = [...names.values()].map((b) => [
+      el("span", { class: b.counted ? "bm-counted" : "bm-dim", title: b.counted ? "Counted for this workload" : "Not counted for this workload's use cases" },
+        el("strong", { text: b.capability }), el("span", { class: "bm-name", text: ` ${b.name}` })),
+      el("span", { class: "num", text: b.today.toFixed(1) }),
+      ...r.options.map((o) => {
+        const m = (o.benchmarks || []).find((x) => x.benchmark === b.benchmark);
+        if (!m) return el("span", { class: "bm-na", title: "Not measured", text: "–" });
+        return el("span", { class: `bm-cell ${m.verdict}${m.counted ? "" : " bm-dim"}`, title: `${VERDICT_WORDS[m.verdict] || m.verdict}: ${m.gap > 0 ? "+" : ""}${m.gap} points vs today` },
+          el("span", { class: "num", text: m.candidate.toFixed(1) }), el("span", { class: "bm-gap", text: ` ${m.gap > 0 ? "+" : ""}${m.gap}` }));
+      })]);
+    const counts = ["Counted and matched", "", ...r.options.map((o) => `${o.parity.matching} of ${o.parity.counted}`)];
+    return el("details", { class: "bill subtle rt-evidence" },
+      el("summary", {}, chevron(), el("span", { text: "Benchmarks: every suggested model beside your current one" })),
+      table(head, [...rows, counts.map((c) => el("strong", { text: c }))], "bm-table"),
+      el("p", { class: "phase-note", text: "Scores are published results (Epoch AI, BFCL), shown with the gap against your current model. Most are on a 0-100 scale; the overall capability index has its own scale. A gap counts only beyond 2 points or the benchmark's own error bars. Bold rows are counted for this workload's use cases and decide how much traffic can move; dimmed rows are shown but not counted. Green is better or on par, amber weaker, red much weaker. A dash means the model wasn't measured." }));
+  }
+  // Saving against the share of requests moved: the curve the slider walks along.
+  function routingCurve(opt, step, today) {
+    const W = 600, H = 120, pad = 6, pts = opt.curve;
+    const maxPct = pts[pts.length - 1].pct, maxSave = Math.max(...pts.map((p) => p.saving_usd), 1);
+    const x = (pct) => pad + (pct / maxPct) * (W - 2 * pad);
+    const y = (v) => H - pad - (v / maxSave) * (H - 2 * pad);
+    const ns = "http://www.w3.org/2000/svg";
+    const svg = document.createElementNS(ns, "svg");
+    svg.setAttribute("viewBox", `0 0 ${W} ${H}`); svg.setAttribute("class", "rt-curve"); svg.setAttribute("role", "img");
+    svg.setAttribute("aria-label", `Monthly saving rises from ${usd(pts[0].saving_usd)} at ${pts[0].pct}% of requests to ${usd(maxSave)} at ${maxPct}%`);
+    const add = (tag, attrs) => { const n = document.createElementNS(ns, tag); for (const [k, v] of Object.entries(attrs)) n.setAttribute(k, v); svg.appendChild(n); };
+    add("path", { d: `M${x(pts[0].pct)},${y(0)} ${pts.map((p) => `L${x(p.pct)},${y(p.saving_usd)}`).join(" ")} L${x(maxPct)},${y(0)} Z`, class: "rt-area" });
+    add("path", { d: pts.map((p, i) => `${i ? "L" : "M"}${x(p.pct)},${y(p.saving_usd)}`).join(" "), class: "rt-line" });
+    add("line", { x1: x(step.pct), x2: x(step.pct), y1: pad, y2: H - pad, class: "rt-mark" });
+    add("circle", { cx: x(step.pct), cy: y(step.saving_usd), r: 4.5, class: "rt-dot" });
+    return el("figure", { class: "rt-fig" }, svg,
+      el("figcaption", { text: `Monthly saving by share of requests moved (1% to ${maxPct}%, the most this model's benchmark evidence supports)` }));
+  }
+  function useCasePills(c) {
+    const u = c.use_cases;
+    if (!u) return [];
+    return [...(u.best_for || []).slice(0, 3).map((b) => el("span", { class: "pill good", title: "Where this model ranks high among tracked models on public benchmarks", text: `best for: ${b.label.toLowerCase()}` })),
+      ...(u.weaker_at || []).slice(0, 2).map((b) => el("span", { class: "pill warn", title: "Ranks in the bottom third of tracked models on public benchmarks", text: `weaker at: ${b.label.toLowerCase()}` }))];
   }
 
   function qualityCheckPanel(shortlist, checks) {
@@ -2678,7 +3221,10 @@
             text: s.p90 <= 0 ? `${usd(-s.p50)} more than today` : `saves ${usd(s.p50)} · ${savedIn(c.cheaper_than_api_probability)}` }) : null),
         lockBtn),
       el("div", { class: "option-foot" },
-        el("div", { class: "option-tags" }, quality, dataPill(c.data_policy), c.cloud ? el("span", { class: "pill neutral", text: `in ${c.cloud}` }) : null,
+        el("div", { class: "option-tags" }, quality, ...useCasePills(c), dataPill(c.data_policy), c.cloud ? el("span", { class: "pill neutral", text: `in ${c.cloud}` }) : null,
+          c.simulatable ? el("span", { class: "pill neutral",
+            title: "No quality rating exists for this model, but it's kept on the shortlist because a real serving simulator can run it -- lock it to measure real hardware performance (Stage 5/6), not to compare its quality.",
+            text: c.simulatable === "vidur" ? "Vidur-ready" : "LLMServingSim-ready" }) : null,
           c.features_unconfirmed ? el("span", { class: "pill warn", title: (c.notes || []).find((n) => n.startsWith("support for")) || "", text: "feature support unconfirmed" }) : null,
           c.stale_prices ? el("span", { class: "pill warn", text: "stale prices" }) : null),
         details));

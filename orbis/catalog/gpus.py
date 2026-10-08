@@ -37,6 +37,16 @@ class GpuSpec:
     power_kw: float             # board power, for owned-hardware TCO
     software_derate: float      # prior: share of roofline the open serving stack reaches vs vLLM on NVIDIA
     source: str                 # the datasheet
+    vidur_device: str | None = None  # Vidur's device key for this SKU family (github.com/microsoft/vidur), if it
+                                     # profiles one at all: "only the SKU matters, not the network configuration"
+                                     # per its own docs, so every VRAM variant of a family shares one key.
+
+
+# What Vidur's own device catalog (vidur.config.device_sku_config) assumes each device key has, in VRAM -- fixed
+# per device *type*, not per real-world SKU: its A40/A100/H100 configs are 45/80/80 GB respectively, whatever the
+# real card's own VRAM is (an H100 NVL's real 94 GB, say). A memory check meant to predict whether a real Vidur run
+# will actually fit has to use these, not GpuSpec.vram_gb, or it credits headroom Vidur itself will never grant.
+VIDUR_DEVICE_VRAM_GB: dict[str, float] = {"a40": 45.0, "a100": 80.0, "h100": 80.0}
 
 
 SPECS: dict[str, GpuSpec] = {s.id: s for s in [
@@ -45,17 +55,24 @@ SPECS: dict[str, GpuSpec] = {s.id: s for s in [
             "NVIDIA A10 datasheet (A10G assumed equivalent)"),
     GpuSpec("L4-24GB", "nvidia", 24, 300, 121, 242, 242, "pcie", 8, 0.072, 1.0, "NVIDIA L4 datasheet"),
     GpuSpec("A6000-48GB", "nvidia", 48, 768, 155, None, 310, "pcie", 8, 0.30, 1.0, "NVIDIA RTX A6000 datasheet"),
+    GpuSpec("A40-48GB", "nvidia", 48, 696, 149.7, None, 299, "pcie", 8, 0.30, 1.0, "NVIDIA A40 datasheet",
+            vidur_device="a40"),
     GpuSpec("L40-48GB", "nvidia", 48, 864, 181, 362, 362, "pcie", 8, 0.30, 1.0, "NVIDIA L40 datasheet"),
     GpuSpec("L40S-48GB", "nvidia", 48, 864, 362, 733, 733, "pcie", 8, 0.35, 1.0, "NVIDIA L40S datasheet"),
     GpuSpec("RTX6000Ada-48GB", "nvidia", 48, 960, 182, 364, 364, "pcie", 8, 0.30, 1.0,
             "NVIDIA RTX 6000 Ada datasheet"),
     GpuSpec("RTXPro6000-96GB", "nvidia", 96, 1792, 250, 500, 500, "pcie", 8, 0.60, 1.0,
             "NVIDIA RTX PRO 6000 Blackwell datasheet"),
-    GpuSpec("A100-40GB", "nvidia", 40, 1555, 312, None, 624, "nvlink", 8, 0.40, 1.0, "NVIDIA A100 datasheet"),
-    GpuSpec("A100-80GB", "nvidia", 80, 2039, 312, None, 624, "nvlink", 8, 0.40, 1.0, "NVIDIA A100 datasheet"),
-    GpuSpec("H100-PCIe-80GB", "nvidia", 80, 2000, 756, 1513, 1513, "pcie", 8, 0.35, 1.0, "NVIDIA H100 datasheet"),
-    GpuSpec("H100-SXM-80GB", "nvidia", 80, 3350, 989, 1979, 1979, "nvlink", 8, 0.70, 1.0, "NVIDIA H100 datasheet"),
-    GpuSpec("H100-NVL-94GB", "nvidia", 94, 3900, 835, 1671, 1671, "nvlink", 8, 0.40, 1.0, "NVIDIA H100 NVL datasheet"),
+    GpuSpec("A100-40GB", "nvidia", 40, 1555, 312, None, 624, "nvlink", 8, 0.40, 1.0, "NVIDIA A100 datasheet",
+            vidur_device="a100"),
+    GpuSpec("A100-80GB", "nvidia", 80, 2039, 312, None, 624, "nvlink", 8, 0.40, 1.0, "NVIDIA A100 datasheet",
+            vidur_device="a100"),
+    GpuSpec("H100-PCIe-80GB", "nvidia", 80, 2000, 756, 1513, 1513, "pcie", 8, 0.35, 1.0, "NVIDIA H100 datasheet",
+            vidur_device="h100"),
+    GpuSpec("H100-SXM-80GB", "nvidia", 80, 3350, 989, 1979, 1979, "nvlink", 8, 0.70, 1.0, "NVIDIA H100 datasheet",
+            vidur_device="h100"),
+    GpuSpec("H100-NVL-94GB", "nvidia", 94, 3900, 835, 1671, 1671, "nvlink", 8, 0.40, 1.0, "NVIDIA H100 NVL datasheet",
+            vidur_device="h100"),
     GpuSpec("H200-141GB", "nvidia", 141, 4800, 989, 1979, 1979, "nvlink", 8, 0.70, 1.0, "NVIDIA H200 datasheet"),
     GpuSpec("GH200-96GB", "nvidia", 96, 4000, 989, 1979, 1979, "nvlink", 1, 0.90, 1.0, "NVIDIA GH200 datasheet"),
     GpuSpec("B200-180GB", "nvidia", 180, 7700, 2250, 4500, 4500, "nvlink", 8, 1.00, 1.0, "NVIDIA DGX B200 datasheet"),
@@ -102,6 +119,7 @@ _ALIASES: list[tuple[str, str]] = [
     (r"rtx.?pro.?6000", "RTXPro6000-96GB"),
     (r"rtx.?6000.?ada", "RTX6000Ada-48GB"),
     (r"\ba6000\b|rtx.?a6000", "A6000-48GB"),
+    (r"\ba40\b", "A40-48GB"),
     (r"mi355x?", "MI355X-288GB"),
     (r"mi325x?", "MI325X-256GB"),
     (r"mi300x?", "MI300X-192GB"),

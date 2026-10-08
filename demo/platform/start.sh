@@ -48,6 +48,8 @@ if [ "$(status locked)" != "complete" ]; then
   python -m orbis.platform.pricing refresh > /dev/null
   echo "  prices loaded"
   curl -s -X PUT "$B/api/projects/$P/evidence/usage_export?name=usage.csv" --data-binary @"$IN/usage.csv" > /dev/null
+  # per-request token counts, so request sizes are measured (routing needs them); SYNTHETIC sample, see the generator
+  [ -f "$IN/gateway-sample.SYNTHETIC.jsonl" ] && curl -s -X PUT "$B/api/projects/$P/evidence/gateway_logs?name=gateway-sample.SYNTHETIC.jsonl" --data-binary @"$IN/gateway-sample.SYNTHETIC.jsonl" > /dev/null
   run() {
     body='{}'; [ -n "$2" ] && body="$2"
     out=$(curl -s -w ' HTTP%{http_code}' -X POST "$B/api/projects/$P/stages/$1/runs" -H 'content-type: application/json' -d "$body")

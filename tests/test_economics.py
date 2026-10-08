@@ -59,8 +59,8 @@ def route(requests_per_month=3e6, inp=1500, out=300, model="gpt-4o", provider="o
         mean_rps=v(mean, "requests/s") if volume else None, peak_rps=v(mean * peak_to_mean, "requests/s") if volume else None,
         peak_to_mean=v(peak_to_mean, "ratio") if volume else None, arrival_cv=v(cv, "ratio") if volume else None,
         arrival_family_mix={"gamma": 1.0}, arrival_windows=(), diurnal=tuple(diurnal or [1 / 24] * 24), weekly=(),
-        input_tokens=SizeStats(5000, inp, inp * 0.8, inp * 2.5, inp * 4, "lognorm", (0.7, 0.0, inp * 0.8), "measured"),
-        output_tokens=SizeStats(5000, out, out * 0.8, out * 2.5, out * 4, "lognorm", (0.7, 0.0, out * 0.8), "measured"),
+        input_tokens=SizeStats(5000, inp, inp * 0.8, inp * 2.5, inp * 4, "lognormal", (0.7, 0.0, inp * 0.8), "measured"),
+        output_tokens=SizeStats(5000, out, out * 0.8, out * 2.5, out * 4, "lognormal", (0.7, 0.0, out * 0.8), "measured"),
         latency_e2e_ms=None, latency_ttft_ms=None, tier=Tier.T1_PROFILED if volume else Tier.T0_PRIOR, tier_reasons=())
 
 
@@ -508,3 +508,13 @@ def test_pooled_routes_on_different_models_stay_on_the_api_at_each_models_own_pr
     assert stay["cost_usd_per_month"]["total"]["p50"] == pytest.approx(each)
     assert stay["bill"]["typical_usd_per_month"] == pytest.approx(each, rel=1e-3)
     assert stay["model"] == "gpt-4.1 + gpt-4o" and any(x["label"].startswith("gpt-4o:") for x in stay["bill"]["lines"])
+
+
+def test_traffic_for_registration_carries_the_fitted_distribution_not_just_its_summary():
+    """orbis.platform.simulation.write_trace needs family/params to sample real variance, not a flat mean; this is
+    the exact data shortlist._traffic hands to Stage 5/6."""
+    from orbis.economics.shortlist import _traffic
+    w = from_routes("r", [route(requests_per_month=2e7)])
+    traffic = _traffic(w)
+    for key in ("input_tokens", "output_tokens"):
+        assert traffic[key]["family"] == "lognormal" and len(traffic[key]["params"]) == 3
