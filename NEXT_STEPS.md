@@ -13,6 +13,24 @@ This is the handoff document. Read it top to bottom once. It covers:
 
 ---
 
+## 0a. Update: Stages 5-8 are built
+
+Stage 5 (Registered, a plan and a quote), Stage 6 (Simulated, Vidur), the constraints panel, **Stage 7 (Canary)** and
+**Stage 8 (Drift watch)** now exist. The design, the thresholds and the honest limits of 7 and 8 are in
+[`docs/CANARY_AND_DRIFT.md`](docs/CANARY_AND_DRIFT.md). In short:
+
+- **Canary** emits the manifest (Orbis never deploys), grades Vidur's prediction against what the customer measured with
+  whole-bucket hold-out and split conformal intervals, awards T2 in exactly one function (`orbis/canary/calibrate.py`,
+  guarded by a test), and writes an IPMVP-style saving with a lower-bound floor. `python -m orbis.canary.replay` is the tool
+  that produces real measurements from a rented GPU on the same trace Vidur simulated.
+- **Drift watch** compares new traffic with the *stored* baseline using effect sizes against noise floors measured from the
+  baseline itself, then re-runs the cheap simulator and alerts only when the decision would change. Material drift takes T2 back.
+
+Still open from this work: quality on mirrored requests, live log tailing and admin-API re-pulls for the watch, model-release
+watching, email delivery, and a real registration run (Stage 5 is still a plan) to give Stage 6 something measured to calibrate on.
+
+---
+
 ## 0. Status
 
 **Flag: GREEN for building Stages 5+ on this base. Not yet a production claim on real customer money**: see "Hardening still owed" in §5.

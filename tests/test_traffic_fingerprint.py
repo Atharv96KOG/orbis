@@ -206,3 +206,56 @@ def test_batch_share_is_measured_on_an_export_without_request_counts():
     rows = [UsageBucket(b.start, b.end, "anthropic", "claude-sonnet-4-5", "claude-sonnet-4-5", None, None,
                         b.input_tokens, b.output_tokens, None, None, True, EXPORT) for b in daily(9)]
     assert "batch" in {u["tag"] for u in only(fuse(buckets=rows, now=NOW)).usage}
+
+
+def test_request_sample_is_capped_and_deterministic():
+    from orbis.traffic.fingerprint import SAMPLE_SIZE
+    rows = requests(SAMPLE_SIZE + 5000, days=8)
+    doc = fuse(requests=rows, gateway_sources={LOG}, now=NOW)
+    sample = doc["route_samples"][0]
+    assert len(sample) == SAMPLE_SIZE  # capped, never the full population
+    assert all(r in rows for r in sample)  # every sampled record is a real one, nothing invented
+    again = fuse(requests=rows, gateway_sources={LOG}, now=NOW)["route_samples"][0]
+    assert sample == again  # same traffic, same sample: reproducible
+
+
+def test_request_sample_is_the_whole_population_when_small():
+    rows = requests(500, days=8)
+    doc = fuse(requests=rows, gateway_sources={LOG}, now=NOW)
+    assert sorted(doc["route_samples"][0], key=lambda r: r.ts) == sorted(rows, key=lambda r: r.ts)
+
+
+def test_route_samples_stay_aligned_with_routes_after_match_appends_prior_routes():
+    # _match() appends a prior (no-traffic) route for a detected model with no traffic; route_samples must still
+    # line up by index with the final routes list, with an empty sample for that appended entry.
+    rows = requests(200, days=8, model="gpt-4o-mini")
+    doc = fuse(requests=rows, gateway_sources={LOG},
+              detections=[DetectionRef("d1", "openai", "gpt-4.1", "services/other")], now=NOW)
+    assert len(doc["routes"]) == len(doc["route_samples"]) == 2
+    prior = next(i for i, r in enumerate(doc["routes"]) if r.model == "gpt-4.1")
+    assert doc["route_samples"][prior] == []
+
+
+def test_profiled_run_stores_a_sample_artifact_and_patches_the_route(tmp_path):
+    import uuid as uuid_mod
+
+    from orbis.platform.objectstore import object_store
+    from orbis.platform.profiling import _store_samples
+    store = object_store(str(tmp_path / "objects"))
+    rows = requests(50, days=8)
+    doc = fuse(requests=rows, gateway_sources={LOG}, now=NOW)
+
+    class FakeProject:
+        id = uuid_mod.uuid4()
+
+    class FakeRun:
+        id = uuid_mod.uuid4()
+    patched, artifacts = _store_samples(store, FakeProject(), FakeRun(), doc["routes"], doc["route_samples"])
+    assert len(artifacts) == 1
+    route = patched[0]
+    assert route.sample_key == artifacts[0] and route.sample_n == len(doc["route_samples"][0])
+    lines = store.get(artifacts[0]).decode().splitlines()
+    assert len(lines) == route.sample_n
+    import json
+    first = json.loads(lines[0])
+    assert set(first) == {"ts", "input_tokens", "output_tokens", "cached_input_tokens", "streamed"}

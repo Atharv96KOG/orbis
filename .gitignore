@@ -11,3 +11,6 @@ __pycache__/
 .ruff_cache/
 *.egg-info/
 build/
+
+# generated demo data for Stages 7-8 (python demo/platform/canary/make_samples.py)
+demo/platform/canary/*.SYNTHETIC.*

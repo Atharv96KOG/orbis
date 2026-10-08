@@ -103,7 +103,8 @@ def test_the_page_is_about_the_project_the_server_is_for(local):
     assert rail["discovered"]["available"] is True     # discovery has its executor
     assert rail["profiled"]["available"] is True       # M2 brought Profiled's
     assert rail["simulated"]["available"] is True      # M6 brought Simulated's
-    assert rail["canaried"]["available"] is False      # its milestone (M7) hasn't landed
+    assert rail["canaried"]["available"] is True       # M7 brought Canaried's
+    assert rail["monitored"]["available"] is True      # M8 brought Monitored's
 
 
 # --- local discovery -------------------------------------------------------------------

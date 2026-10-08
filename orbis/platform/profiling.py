@@ -31,6 +31,7 @@ peak/mean and arrival CV.
 import hashlib
 import json
 import uuid
+from dataclasses import replace
 from datetime import UTC, datetime
 from typing import Any
 
@@ -167,7 +168,7 @@ def _profile(ctx: stages.StageContext) -> stages.StageResult:
     result = fuse(requests=requests, gateway_sources=gateway_sources, buckets=buckets,
                   detections=_detections(session, ctx.upstream.get(Stage.DISCOVERED)), retrieved_at=retrieved_at,
                   now=now)
-    routes = result["routes"]
+    routes, sample_artifacts = _store_samples(store, project, run, result["routes"], result["route_samples"])
     document = {
         "generated_at": now.isoformat(), "window_s": fit.DEFAULT_WINDOW_S,
         "thresholds": {"min_window_requests": fit.MIN_WINDOW_REQUESTS, "min_fit_windows": fit.MIN_FIT_WINDOWS,
@@ -180,7 +181,28 @@ def _profile(ctx: stages.StageContext) -> stages.StageResult:
     key = run_key(project.id, run.id, FINGERPRINTS)
     store.put(key, json.dumps(document, indent=2).encode())
     ctx.job.event(f"{len(routes)} routes, {sum(r.has_volume for r in routes)} with measured traffic")
-    return stages.StageResult(artifacts=[key, *artifacts], headline=headline(routes))
+    return stages.StageResult(artifacts=[key, *artifacts, *sample_artifacts], headline=headline(routes))
+
+
+def _store_samples(store: ObjectStore, project: Project, run: StageRun, routes: list,
+                   route_samples: list[list]) -> tuple[list, list[str]]:
+    """Stores each route's request sample (3.2 of the Stage 5/6 brief) as its own JSONL artifact -- token counts
+    and timestamps only, never prompt content -- and returns the routes patched with `sample_key`/`sample_n`,
+    alongside the list of artifact keys written."""
+    patched, artifacts = [], []
+    for route, sample in zip(routes, route_samples, strict=True):
+        if sample:
+            slug = hashlib.sha256(f"{route.provider}|{route.model}|{route.service}".encode()).hexdigest()[:12]
+            key = run_key(project.id, run.id, f"request_sample.{slug}.jsonl")
+            lines = "\n".join(json.dumps({"ts": r.ts.isoformat(), "input_tokens": r.input_tokens,
+                                         "output_tokens": r.output_tokens,
+                                         "cached_input_tokens": r.cached_input_tokens,
+                                         "streamed": r.ttft_ms is not None}) for r in sample)
+            store.put(key, lines.encode())
+            artifacts.append(key)
+            route = replace(route, sample_key=key, sample_n=len(sample))
+        patched.append(route)
+    return patched, artifacts
 
 
 def headline(routes) -> dict[str, Value]:

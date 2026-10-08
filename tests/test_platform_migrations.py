@@ -12,7 +12,8 @@ from orbis.platform.db import Base, make_engine
 REPO = Path(__file__).resolve().parent.parent
 TABLES = {"org", "user", "project", "stage_run", "job", "job_event", "credential", "audit_log",  # M0
           "repo_source", "detection", "detector_test_case",  # M1
-          "evidence", "price_snapshot", "decision_lock"}  # M2-M4
+          "evidence", "price_snapshot", "decision_lock",  # M2-M4
+          "monitor", "drift_check", "alert"}  # M7-M8
 
 
 def alembic_config(url: str) -> Config:

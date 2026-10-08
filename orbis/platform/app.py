@@ -45,10 +45,13 @@ from sqlalchemy.orm import Session
 from orbis.connect import explorer
 from orbis.platform import (
     auth,
+    canary,
+    constraints,
     credentials,
     discovery,
     evidence,
     inference,
+    monitoring,
     pricing,
     profiling,
     quality,
@@ -106,7 +109,7 @@ def read_graph(graph_dir: str | None) -> tuple[dict, list, list] | None:
 
 # The stages after the code scan, each a module with configure(settings) and register_routes(app, ...); importing
 # one registers its stage's preparer, gate and executor.
-PHASE_MODULES = (runtime, profiling, pricing, roi, shortlist, quality, registration, simulation)
+PHASE_MODULES = (runtime, profiling, pricing, roi, shortlist, quality, registration, simulation, canary, monitoring)
 
 EMPTY_GRAPH = {"generated_at": None, "status": None, "failed_connectors": [], "connectors": [], "entities": [],
                "relationships": [], "candidates": [], "unresolved": []}
@@ -383,7 +386,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         return Response(status_code=204)
 
     discovery.register_routes(app, DB=DB, CurrentUser=CurrentUser, own_project=own_project, store=store)
-    for phase in (evidence, *PHASE_MODULES):
+    for phase in (evidence, constraints, *PHASE_MODULES):
         phase.register_routes(app, DB=DB, CurrentUser=CurrentUser, own_project=own_project, store=store,
                               settings=settings)
 

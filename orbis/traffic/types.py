@@ -116,6 +116,8 @@ class RouteFingerprint:
     archetype: str | None = None               # the archetype that filled gaps, if one did
     usage: tuple = ()                          # how the route is used: its call sites' signals, plus measured ones
     #                                            ({tag, strength, evidence}, orbis.detect.usage)
+    sample_key: str | None = None              # the Profiled run's request-sample artifact for this route, if any
+    sample_n: int = 0                          # how many real requests are in that sample
 
     @property
     def has_volume(self) -> bool:
@@ -139,6 +141,7 @@ class RouteFingerprint:
             "latency_e2e_ms": self.latency_e2e_ms, "latency_ttft_ms": self.latency_ttft_ms,
             "tier": self.tier.value, "tier_reasons": list(self.tier_reasons), "sources": self.sources,
             "archetype": self.archetype, "usage": list(self.usage),
+            "sample_key": self.sample_key, "sample_n": self.sample_n,
         }
 
     @classmethod
@@ -160,4 +163,5 @@ class RouteFingerprint:
             latency_e2e_ms=d.get("latency_e2e_ms"), latency_ttft_ms=d.get("latency_ttft_ms"),
             tier=Tier(d["tier"]), tier_reasons=tuple(d.get("tier_reasons", ())), sources=dict(d.get("sources", {})),
             archetype=d.get("archetype"), usage=tuple(d.get("usage", ())),
+            sample_key=d.get("sample_key"), sample_n=int(d.get("sample_n", 0)),
         )

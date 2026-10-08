@@ -1,4 +1,6 @@
 """
+M7-M8 add monitor, drift_check and alert (migration 0007), and the canary evidence kinds (0006).
+
 The M0 tables: org, user, project, stage_run, job, job_event, credential, audit_log.
 M1 adds repo_source, detection and detector_test_case (migration 0002).
 M2-M4 add evidence, price_snapshot and decision_lock, and stage_run.params (migration 0003).
@@ -362,6 +364,9 @@ class EvidenceKind(StrEnum):
     CONTRACTED_RATES = "contracted_rates"          # JSON: negotiated per-token rates
     # Quality check (Shortlisted): sample prompts the customer chose to share for an eval on their own traffic
     EVAL_SAMPLES = "eval_samples"                  # JSONL: {"prompt" | "messages", "reference"?}
+    # Canary (Canaried): what the customer measured while running the recommended configuration
+    CANARY_REQUESTS = "canary_requests"            # JSONL: one row per request, arm = canary | holdout
+    CANARY_BILL = "canary_bill"                    # JSON: the real infrastructure bill (FOCUS EffectiveCost) per period
 
 
 class Evidence(Base):
@@ -418,3 +423,64 @@ class DecisionLock(Base):
     key_id: Mapped[str] = mapped_column(String(16))
     locked_by: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("user.id"))
     created_at: Mapped[datetime] = mapped_column(UTCDateTime, default=utcnow)
+
+
+class Monitor(Base):
+    """A project's drift watch (Stage 8): what it compares against, how often, and whether T2 still stands. One per
+    project; running Monitored again re-baselines it."""
+
+    __tablename__ = "monitor"
+
+    id: Mapped[uuid.UUID] = mapped_column(Uuid, primary_key=True, default=uuid.uuid4)
+    project_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("project.id"), unique=True)
+    stage_run_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("stage_run.id"))  # the Monitored run that set it up
+    baseline_run_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("stage_run.id"))  # the Profiled run it compares to
+    enabled: Mapped[bool] = mapped_column(default=True)
+    interval_hours: Mapped[float] = mapped_column(Float)
+    cost_alert_pct: Mapped[float] = mapped_column(Float)  # cost moving more than this share raises an alert
+    calibration_valid: Mapped[bool] = mapped_column(default=True)  # False: drift broke T2's exchangeability
+    invalidated_reason: Mapped[str | None] = mapped_column(Text)
+    invalidated_at: Mapped[datetime | None] = mapped_column(UTCDateTime)
+    last_checked_at: Mapped[datetime | None] = mapped_column(UTCDateTime)
+    next_check_at: Mapped[datetime | None] = mapped_column(UTCDateTime)
+    created_at: Mapped[datetime] = mapped_column(UTCDateTime, default=utcnow)
+
+
+class DriftCheck(Base):
+    """One run of the watch: the signals against their noise floors, and whether the decision would change."""
+
+    __tablename__ = "drift_check"
+    __table_args__ = (Index("ix_drift_check_monitor_at", "monitor_id", "checked_at"),)
+
+    id: Mapped[uuid.UUID] = mapped_column(Uuid, primary_key=True, default=uuid.uuid4)
+    project_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("project.id"), index=True)
+    monitor_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("monitor.id"))
+    checked_at: Mapped[datetime] = mapped_column(UTCDateTime, default=utcnow)
+    status: Mapped[str] = mapped_column(String(24))  # checked | no_new_data | insufficient_data | failed
+    material: Mapped[bool] = mapped_column(default=False)  # a statistically material shift
+    decision_changes: Mapped[bool] = mapped_column(default=False)  # the recommendation, SLO or cost would change
+    summary: Mapped[dict[str, Any]] = mapped_column(JSON, default=dict)
+    result_key: Mapped[str | None] = mapped_column(String(500))  # the full check, in the object store
+
+
+class Alert(Base):
+    """Something the customer should look at, with a way back into the decision."""
+
+    __tablename__ = "alert"
+
+    id: Mapped[uuid.UUID] = mapped_column(Uuid, primary_key=True, default=uuid.uuid4)
+    project_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("project.id"), index=True)
+    monitor_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("monitor.id"))
+    drift_check_id: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("drift_check.id"))
+    kind: Mapped[str] = mapped_column(String(32))
+    severity: Mapped[str] = mapped_column(String(16))  # info | warn | critical
+    title: Mapped[str] = mapped_column(String(300))
+    message: Mapped[str] = mapped_column(Text)
+    detail: Mapped[dict[str, Any]] = mapped_column(JSON, default=dict)  # the evidence behind it
+    dedupe_key: Mapped[str] = mapped_column(String(200))  # the same finding isn't raised twice while it's open
+    redecide_stage: Mapped[str | None] = mapped_column(String(32))  # the stage to run again to re-decide
+    created_at: Mapped[datetime] = mapped_column(UTCDateTime, default=utcnow)
+    acknowledged_at: Mapped[datetime | None] = mapped_column(UTCDateTime)
+    acknowledged_by: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("user.id"))
+    delivered_at: Mapped[datetime | None] = mapped_column(UTCDateTime)  # when the webhook took it
+    delivery_error: Mapped[str | None] = mapped_column(Text)

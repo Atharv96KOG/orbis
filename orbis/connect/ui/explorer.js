@@ -2141,7 +2141,9 @@
         : ph.n === 3 ? await roiResults()
         : ph.n === 4 ? await shortlistResults(byStage)
         : ph.n === 5 ? await registrationResults(byStage)
-        : ph.n === 6 ? await simulationResults(byStage) : [];
+        : ph.n === 6 ? await simulationResults(byStage)
+        : ph.n === 7 ? await canaryResults(byStage)
+        : ph.n === 8 ? await monitoringResults(byStage) : [];
       if (token === phases.token) box.replaceChildren(...parts.filter(Boolean));
     } catch (err) {
       if (token === phases.token) box.replaceChildren(el("p", { class: "phase-error", text: err.message }));
@@ -2574,7 +2576,8 @@
       } catch (err) { toast(err.message); }
     }).filter(Boolean));
     show(first);
-    return [running, box, pipelineLog(await lastJob(byStage.registered))];
+    return [running, await constraintsPanel(first.plan.constraints && first.plan.constraints.applied), box,
+      pipelineLog(await lastJob(byStage.registered))];
   }
   function registrationView(d, byStage, state, estimate) {
     const p = d.plan, s = p.selected;
@@ -2620,6 +2623,8 @@
         p.path === "hardware"
           ? stat("Latency (estimate)", lat.e2e_p50_ms != null ? `${(lat.e2e_p50_ms / 1000).toFixed(1)} s end to end` : "n/a", `TTFT ${n1(lat.ttft_p95_ms, 0)} ms · TPOT ${n1(lat.tpot_ms)} ms${lat.meets_slo === null ? "" : lat.meets_slo ? " · meets SLO" : " · misses SLO"}`)
           : stat("Latency", "measured by the probe", lat.source))));
+    if (p.constraints) out.push(section("Against your constraints", constraintChecks(p.constraints, "This plan"),
+      el("p", { class: "phase-note", text: p.constraints.basis })));
     const b = p.benchmark;
     const quote = el("p", { class: "callout", text: b.quote_usd != null ? `Estimated cost of the ${b.kind === "probe" ? "probe" : "registration run"}: ${usd(b.quote_usd)}. ${b.quote_basis}.` : "No quote: a price or a rate is missing." });
     const points = b.kind === "probe"
@@ -2640,7 +2645,7 @@
     const gpu = cur.gpu || locked.gpu, prec = cur.precision || locked.precision;
     const gpuSel = el("select", { class: "field", "aria-label": "GPU" }, opts.map((o) =>
       el("option", { value: o.id, selected: o.id === gpu ? true : null,
-        text: `${o.id} · ${o.vram_gb} GB · ${o.vendor}${o.id === locked.gpu ? " (locked)" : ""}${o.vidur_ready ? " · Vidur-ready" : ""}` })));
+        text: `${o.id} · ${o.vram_gb} GB · ${o.vendor}${o.id === locked.gpu ? " (locked)" : ""}${o.vidur_ready ? " · Vidur-ready" : ""}${o.allowed === false ? " · not allowed by your constraints" : ""}` })));
     const precSel = el("select", { class: "field", "aria-label": "Precision" });
     const fillPrec = () => {
       const o = opts.find((x) => x.id === gpuSel.value);
@@ -2672,7 +2677,11 @@
     const suggestion = sug ? el("div", { class: "verdict good" },
       el("strong", { text: `Suggested: ${sug.gpus_per_replica}× ${sug.gpu} · ${sug.precision}` }),
       el("span", { text: `$${sug.usd_per_gpu_hour}/GPU-hour (${sug.rate_source}) · TTFT ${sug.ttft_ms} ms · TPOT ${sug.tpot_ms} ms · ${sug.why}` }),
+      sug.constraints && sug.constraints.checks.length ? el("span", { text: sug.constraints.unverified.length
+        ? `Meets every constraint it can be checked against (can't tell: ${sug.constraints.unverified.join(", ")}).`
+        : "Meets all of your constraints." }) : null,
       el("div", {}, el("button", { class: "button small", type: "button", onclick: applySuggestion }, "Use this")))
+      : p.suggestion_refusal ? refusalBlock(p.suggestion_refusal)
       : el("p", { class: "phase-note", text: "No suggestion: no priced GPU both fits this model and has a known rate in the locked snapshots." });
     return el("details", { class: "bill section-details", open: true },
       el("summary", {}, chevron(), el("span", { text: "GPU configuration: change it and see the cost and latency" })),
@@ -2721,6 +2730,9 @@
     const d = await api(`/api/projects/${served.project.id}/simulation`);
     const job = await lastJob(byStage.simulated);
     const canRun = byStage.simulated && byStage.simulated.can_start;
+    const reg = await api(`/api/projects/${served.project.id}/registration`);
+    const regC = reg.plan && reg.plan.constraints;
+    const cp = regC ? constraintsSummary(regC.applied, regC.set_by, d.result && d.result.constraints && d.result.constraints.applied) : null;
     const compareBtn = (n) => el("button", { class: "button small", type: "button", disabled: !canRun,
       title: canRun ? null : "Simulated can start once Registered is current",
       onclick: async () => { try { await startStage(byStage.simulated, { mode: "compare", limit: n }); } catch (err) { toast(err.message); } } },
@@ -2730,7 +2742,7 @@
     if (!d.result) {
       pendingConfig.simulated = null; pendingConfig.simulatedFor = null;
       const head = el("p", { class: "callout warn", text: d.reason || "Run Registered first: Simulated picks it up." });
-      return [running, head, compareBtns, pipelineLog(job)];
+      return [running, cp, head, compareBtns, pipelineLog(job)];
     }
     const r = d.result;
     // Remember this result's mode/limit for the header's generic "Run again" button, but only while it's for the
@@ -2740,19 +2752,19 @@
       pendingConfig.simulatedFor = r.candidate_id;
     }
     if (!r.available) {
-      return [running,
+      return [running, cp,
         el("div", { class: "verdict warn" }, el("strong", { text: `Not simulated: ${r.model} on ${r.provider || ""}` }), el("span", { text: r.reason })),
         compareBtns, pipelineLog(job)];
     }
-    if (r.mode === "compare") return [running, ...compareResults(r, job), compareBtns];
+    if (r.mode === "compare") return [running, cp, ...compareResults(r, job), compareBtns];
     const res = r.results, slo = r.slo;
     const ms = (v) => (v ? `${v.p50.toFixed(0)} ms (p10 ${v.p10.toFixed(0)} – p90 ${v.p90.toFixed(0)})` : "n/a");
     const s2 = (v) => (v ? `${v.p50.toFixed(2)} s (p10 ${v.p10.toFixed(2)} – p90 ${v.p90.toFixed(2)})` : "n/a");
     const stat = (label, value, sub = "") => el("div", { class: "rt-stat" },
       el("span", { class: "rt-label", text: label }), el("span", { class: "num rt-value", text: value }), sub ? el("span", { class: "rt-sub", text: sub }) : null);
-    const tone = slo && slo.meets_slo === false ? "warn" : r.capacity_note ? "warn" : "good";
+    const tone = (slo && slo.meets_slo === false) || (r.constraints && r.constraints.verdict === "violates") || r.capacity_note ? "warn" : "good";
     const cmp = r.compared_to;
-    return [running,
+    return [running, cp,
       el("div", { class: `verdict ${tone}` },
         el("strong", { text: `Simulated: ${r.model} on ${r.provider}${r.workload ? ` (${r.workload})` : ""}` }),
         el("span", { text: `${r.vidur_model} on ${r.vidur_device}, TP${r.tensor_parallel}, ${r.replicas} replica(s) — ${res.requests} requests replayed` }),
@@ -2765,6 +2777,7 @@
         (slo.ttft_ok === false ? ` — TTFT p90 exceeds ${slo.slo_ttft_ms} ms` : "") +
         (slo.tpot_ok === false ? ` — TPOT p90 exceeds ${slo.slo_tpot_ms} ms` : "") + `. ${slo.basis}.` }) : null,
       r.capacity_note ? el("p", { class: "callout warn", text: r.capacity_note + "." }) : null,
+      constraintChecks(r.constraints, "This configuration against your constraints"),
       el("div", { class: "rt-stats" },
         stat("TTFT", ms(res.ttft_ms), "time to first token"),
         stat("TPOT", ms(res.tpot_ms), "time per output token"),
@@ -2785,24 +2798,31 @@
   }
   // Compare mode: up to MAX_COMPARE_CANDIDATES configurations, each really run through Vidur, ranked by cost among
   // those that meet the SLO on Vidur's own numbers.
+  function limitsPill(c) {
+    const failed = (c.checks || []).filter((x) => x.status === "fail").map((x) => x.label);
+    if (c.verdict === "violates") return el("span", { class: "pill critical", title: `Breaks: ${failed.join(", ")}`, text: `breaks ${failed.length}` });
+    if (c.verdict === "unverified") return el("span", { class: "pill warn", title: "Nothing it was checked against fails, but some limits couldn't be checked", text: "unverified" });
+    return el("span", { class: "pill good", text: "meets" });
+  }
   function compareResults(r, job) {
     if (!r.candidates.length) return [el("p", { class: "callout warn", text: "No candidates were generated." })];
     const ms = (v) => (v ? `${v.p50.toFixed(0)} ms (p10 ${v.p10.toFixed(0)} – p90 ${v.p90.toFixed(0)})` : "n/a");
     const s2 = (v) => (v ? `${v.p50.toFixed(2)} s (p10 ${v.p10.toFixed(2)} – p90 ${v.p90.toFixed(2)})` : "n/a");
     const stat = (label, value, sub = "") => el("div", { class: "rt-stat" },
       el("span", { class: "rt-label", text: label }), el("span", { class: "num rt-value", text: value }), sub ? el("span", { class: "rt-sub", text: sub }) : null);
-    const head = ["", "Config", "$/month", "TTFT p50", "TPOT p50", "Throughput", "Peak mem", "SLO", "Capacity"];
+    const head = ["", "Config", "Engine", "$/month", "TTFT p50", "TPOT p50", "Throughput", "Peak mem", "Your limits", "Capacity"];
     const rows = r.candidates.map((c, i) => {
       const res = c.available ? c.results : null;
       const t = res && res.throughput, rb = res && res.resource_behavior;
       return [c.recommended ? el("strong", { text: "★ best" }) : String(i + 1),
         `${c.gpus_per_replica}× ${c.gpu} · ${c.precision} (${c.replicas ?? "?"} replicas)`,
+        c.engine === "llmservingsim" ? "LLMServingSim" : "Vidur",
         c.usd_per_month != null ? usd(c.usd_per_month) : "n/a",
         res && res.ttft_ms ? `${res.ttft_ms.p50.toFixed(0)} ms` : "n/a",
         res && res.tpot_ms ? `${res.tpot_ms.p50.toFixed(1)} ms` : "n/a",
         t ? `${t.output_tokens_per_s.toLocaleString()} tok/s` : "n/a",
         rb && rb.gpu_memory_pct ? `${rb.gpu_memory_pct.max}%` : "n/a",
-        c.available ? (c.slo ? (c.slo.meets_slo === false ? el("span", { class: "pill warn", text: "misses" }) : el("span", { class: "pill good", text: "meets" })) : "n/a")
+        c.available ? limitsPill(c)
           : el("span", { class: "pill critical", title: c.reason, text: "failed" }),
         c.available && c.capacity_note ? el("span", { class: "pill warn", title: c.capacity_note, text: "under-provisioned" }) : (c.available ? "ok" : "–")];
     });
@@ -2816,6 +2836,7 @@
         el("p", { class: "callout warn", text: c.reason }));
       return el("details", { class: "bill subtle" },
         el("summary", {}, chevron(), el("span", { text: label })),
+        constraintChecks({ checks: c.checks, verdict: c.verdict }, "Against your constraints"),
         el("div", { class: "rt-stats" },
           stat("TTFT", ms(res.ttft_ms), "time to first token"),
           stat("TPOT", ms(res.tpot_ms), "time per output token"),
@@ -2830,14 +2851,360 @@
           res.sample_requests.map((x) => [String(x.prefill_tokens), String(x.decode_tokens), x.ttft_ms.toFixed(1), x.e2e_s.toFixed(2)])) : null);
     });
     return [
-      el("div", { class: "verdict good" },
+      r.refusal ? refusalBlock(r.refusal) : null,
+      el("div", { class: `verdict ${r.refusal ? "warn" : "good"}` },
         el("strong", { text: `Configuration comparison: ${r.model}${r.workload ? ` (${r.workload})` : ""}` }),
-        el("span", { text: `${r.candidates.length} of up to ${r.limit} requested candidate(s) actually run through real Vidur simulation -- the cheapest, SLO-feasible configurations for this model, by the roofline pre-filter (orbis.platform.registration.rank_configs)` }),
+        el("span", { text: `${r.candidates.length} of up to ${r.limit} requested candidate(s) actually run through real Vidur simulation -- the cheapest configurations for this model among the GPUs and providers you allow, by the roofline pre-filter (orbis.platform.registration.rank_configs)` }),
         el("span", { class: "seen id", text: `${shortSource(r.source)} · ${formatDate(r.generated_at)}` })),
       table(head, rows),
       el("div", { class: "result-section" }, el("h4", { class: "result-title", text: "Performance matrix per candidate" }), ...details),
       el("p", { class: "phase-note", text: `${r.ranking_basis}. ${r.caveat}` }),
       pipelineLog(job)];
+  }
+
+
+  // --- the constraints panel: the limits Stages 5 and 6 hold every configuration to ---------------------------------
+  // Saved as assumptions (PUT /constraints), shown beside each result with the verdict per limit. A configuration that
+  // breaks one is never recommended; when none holds, the result says so and names the nearest miss.
+  const CHECK_PILL = { pass: ["good", "holds"], fail: ["critical", "breaks"], unknown: ["warn", "can't tell"] };
+  const CONSTRAINT_KEYS = ["slo_ttft_ms", "slo_tpot_ms", "max_budget_usd_per_month", "min_throughput_rps", "allowed_gpus",
+    "allowed_providers", "excluded_providers", "objective"];
+  const sameConstraints = (a, b) => CONSTRAINT_KEYS.every((k) => JSON.stringify(a[k] ?? null) === JSON.stringify(b[k] ?? null));
+  function checkValue(r, v) {
+    if (v === null || v === undefined) return "n/a";
+    if (typeof v !== "number") return String(v);
+    if (r.constraint === "budget") return `${usd(v)}/month`;
+    return `${(Math.round(v * 100) / 100).toLocaleString()}${r.unit ? ` ${r.unit}` : ""}`;
+  }
+  // One row per constraint the customer set: the limit, what this configuration comes to, and whether it holds.
+  function constraintChecks(block, title = "Your constraints") {
+    if (!block || !block.checks || !block.checks.length) return null;
+    const tone = block.verdict === "violates" ? "warn" : "";
+    return el("div", { class: "constraint-checks" },
+      el("h5", { class: "result-title", text: title }),
+      table(["Constraint", "Your limit", "This configuration", ""], block.checks.map((r) => {
+        const [cls, word] = CHECK_PILL[r.status];
+        return [r.label, r.constraint === "allowed_gpus" || r.constraint === "providers" ? String(r.limit) : checkValue(r, r.limit),
+          checkValue(r, r.actual), el("span", { class: `pill ${cls}`, title: r.basis || null, text: word })];
+      })),
+      block.verdict === "violates" ? el("p", { class: `callout ${tone}`, text: "This configuration breaks at least one of your constraints, so it won't be recommended." }) : null);
+  }
+  // Nothing met every constraint: say so, and which candidate came closest and what would let it pass.
+  function refusalBlock(refusal) {
+    const near = refusal.nearest;
+    return el("div", { class: "verdict warn" },
+      el("strong", { text: "Refused: nothing meets all of your constraints" }),
+      el("span", { text: refusal.reason }),
+      near ? el("span", { text: `Closest: ${near.config || "one candidate"} breaks ${near.breaks.join(", ")}.` }) : null,
+      near && near.would_pass_if && near.would_pass_if.length
+        ? el("ul", { class: "plain notes" }, near.would_pass_if.map((t) => el("li", { text: t }))) : null);
+  }
+  async function constraintsPanel(applied) {
+    const d = await api(`/api/projects/${served.project.id}/constraints`);
+    const c = d.constraints, by = d.set_by;
+    const pill = (k) => el("span", { class: `pill ${by[k] === "you" ? "active" : "neutral"}`, text: by[k] === "you" ? "set by you" : "default" });
+    const num = (key, label, hint, step = "any") => {
+      const input = el("input", { class: "field", type: "number", min: "0", step, "aria-label": label,
+        placeholder: hint, value: c[key] ?? "" });
+      return { key, input, node: el("label", { class: "rt-field" }, el("span", {}, label, " ", pill(key)), input) };
+    };
+    const nums = [num("max_budget_usd_per_month", "Monthly budget (USD)", "no limit"),
+      num("slo_ttft_ms", "Time to first token (ms)", "default"), num("slo_tpot_ms", "Time per output token (ms)", "default"),
+      num("min_throughput_rps", "Minimum throughput (requests/s)", "no limit")];
+    const gpuBoxes = d.gpus.map((g) => {
+      const box = el("input", { type: "checkbox", value: g, checked: c.allowed_gpus.includes(g) ? true : null });
+      return { g, box, node: el("label", { class: "chip" }, box, ` ${g}`) };
+    });
+    const list = (key, label) => {
+      const input = el("input", { class: "field", type: "text", "aria-label": label, placeholder: "any, e.g. aws, gcp",
+        value: (c[key] || []).join(", ") });
+      return { key, input, node: el("label", { class: "rt-field" }, el("span", {}, label, " ", pill(key)), input) };
+    };
+    const lists = [list("allowed_providers", "Only these providers"), list("excluded_providers", "Never these providers")];
+    const objective = el("select", { class: "field", "aria-label": "Objective" }, d.objectives.map((o) =>
+      el("option", { value: o, selected: o === c.objective ? true : null,
+        text: o === "cost" ? "Cheapest that meets every limit" : "Fastest that meets every limit" })));
+    const body = () => {
+      const out = {};
+      for (const { key, input } of nums) out[key] = input.value === "" ? null : Number(input.value);
+      const chosen = gpuBoxes.filter((x) => x.box.checked).map((x) => x.g);
+      out.allowed_gpus = chosen.length ? chosen : null;
+      for (const { key, input } of lists) {
+        const v = input.value.split(",").map((x) => x.trim()).filter(Boolean);
+        out[key] = v.length ? v : null;
+      }
+      out.objective = objective.value === "cost" ? null : objective.value;
+      return out;
+    };
+    const save = async (payload, done) => {
+      try { await api(`/api/projects/${served.project.id}/constraints`, { method: "PUT", body: JSON.stringify(payload) }); toast(done); renderPhases(); }
+      catch (err) { toast(err.message); }
+    };
+    const changed = applied && !sameConstraints(applied, c);
+    const anySet = Object.values(by).includes("you");
+    return el("details", { class: "bill section-details constraints-panel", open: true },
+      el("summary", {}, chevron(), el("span", { text: `Your constraints${anySet ? "" : " (defaults)"}: what a configuration must satisfy` })),
+      el("p", { class: "phase-note", text: "Every candidate is judged against these. One that breaks a limit is never recommended; if none holds, Orbis refuses and shows how close the nearest one came. Blank means the default (or no limit). Saving doesn't re-run anything: run Registered again to apply them. Simulation judges against the same ones." }),
+      changed ? el("p", { class: "callout warn", text: "You've changed your constraints since this plan was produced. Run Registered again to judge against the new ones." }) : null,
+      el("div", { class: "rt-controls" }, nums.map((n) => n.node)),
+      el("details", { class: "bill subtle" }, el("summary", {}, chevron(), el("span", { text: `Allowed GPUs ${by.allowed_gpus === "you" ? `(${c.allowed_gpus.length} chosen)` : "(any)"}` })),
+        el("div", { class: "chips" }, gpuBoxes.map((x) => x.node))),
+      el("div", { class: "rt-controls" }, lists.map((n) => n.node),
+        el("label", { class: "rt-field" }, el("span", {}, "Objective ", pill("objective")), objective)),
+      el("div", { class: "rt-controls" },
+        el("button", { class: "button small", type: "button", onclick: () => save(body(), "Constraints saved. Run Registered again to apply them.") }, "Save constraints"),
+        anySet ? el("button", { class: "button small", type: "button",
+          onclick: () => save(Object.fromEntries(CONSTRAINT_KEYS.map((k) => [k, null])), "Constraints reset to defaults.") }, "Reset to defaults") : null));
+  }
+
+  // Stage 6 doesn't edit the constraints: it judges against the ones Stage 5 registered, and says which they are.
+  function constraintsSummary(applied, set_by, resultApplied) {
+    const by = set_by || {}, a = applied || {};
+    const mine = (k) => by[k] === "you";
+    const parts = [];
+    if (a.max_budget_usd_per_month != null) parts.push(`budget ${usd(a.max_budget_usd_per_month)}/month`);
+    if (a.slo_ttft_ms != null) parts.push(`first token ≤ ${a.slo_ttft_ms} ms${mine("slo_ttft_ms") ? "" : " (default)"}`);
+    if (a.slo_tpot_ms != null) parts.push(`per token ≤ ${a.slo_tpot_ms} ms${mine("slo_tpot_ms") ? "" : " (default)"}`);
+    if (a.min_throughput_rps != null) parts.push(`at least ${a.min_throughput_rps} requests/s`);
+    if ((a.allowed_gpus || []).length) parts.push(`only ${a.allowed_gpus.join(", ")}`);
+    if ((a.allowed_providers || []).length) parts.push(`only providers ${a.allowed_providers.join(", ")}`);
+    if ((a.excluded_providers || []).length) parts.push(`never ${a.excluded_providers.join(", ")}`);
+    parts.push(a.objective === "latency" ? "fastest that meets them" : "cheapest that meets them");
+    const differs = resultApplied && !sameConstraints(resultApplied, a);
+    return el("div", { class: "constraints-summary" },
+      el("p", { class: "phase-note" }, el("strong", { text: "Judged against your constraints: " }), parts.join(" · "), ". "),
+      differs ? el("p", { class: "callout warn", text: "Registration's constraints have changed since this simulation ran. Run Simulated again to judge against them." }) : null,
+      el("button", { class: "button small", type: "button", onclick: () => { phases.selected = 5; syncHash(); renderPhases(); } },
+        "Change constraints in Registration"));
+  }
+
+
+  // --- Stage 7: Canary ------------------------------------------------------------------------------------------
+  // Orbis never deploys. It emits the manifest, the customer runs shadow or weighted traffic and uploads what they
+  // measured, and the prediction is graded against it. The calibrated tier is earned here and nowhere else.
+  const CANARY_KINDS = [["canary_requests", "Canary requests (JSONL, one row per request, both arms)"],
+    ["canary_bill", "Canary bill (JSON: the real infrastructure cost per period)"]];
+  const num = (v, d = 1) => (typeof v === "number" && Number.isFinite(v) ? v.toFixed(d) : "n/a");
+  const pct = (v, d = 0) => (typeof v === "number" && Number.isFinite(v) ? `${(v * 100).toFixed(d)}%` : "n/a");
+  const tierName = { T0_prior: "T0 prior", T1_profiled: "T1 profiled", T2_calibrated: "T2 calibrated" };
+  function tierLine(t, uncalibrated = "Not calibrated: the prediction hasn't been graded against enough held-out measurements. The reasons are below.") {
+    if (!t || !t.earned) return null;
+    const stands = t.now === t.earned;
+    return el("div", { class: `verdict ${t.now === "T2_calibrated" ? "good" : "warn"}` },
+      el("strong", { text: `Confidence: ${tierName[t.now] || t.now}${stands ? "" : ` (earned ${tierName[t.earned] || t.earned})`}` }),
+      t.invalidated ? el("span", { text: `Taken back by the drift watch: ${t.invalidated.reason}. Run a new canary to earn it again.` })
+        : el("span", { text: t.earned === "T2_calibrated" ? "The prediction was graded against measured traffic it wasn't calibrated on."
+          : uncalibrated }));
+  }
+  function copyBox(label, text) {
+    const pre = el("pre", { class: "code-block", text });
+    return el("div", { class: "copy-box" }, el("div", { class: "rt-controls" }, el("strong", { text: label }),
+      el("button", { class: "button small", type: "button", onclick: async () => {
+        try { await navigator.clipboard.writeText(text); toast("Copied."); } catch { toast("Select the text and copy it."); }
+      } }, "Copy")), pre);
+  }
+  function manifestView(m) {
+    const out = [el("ul", { class: "plain notes" }, m.notes.map((n) => el("li", { text: n })))];
+    if (m.kind === "hardware") out.push(copyBox("vLLM command", m.vllm_command), copyBox("Helm values", m.helm_values_yaml));
+    out.push(el("details", { class: "bill subtle" }, el("summary", {}, chevron(), el("span", { text: "LiteLLM router config, one per rollout step (frontier holdout kept throughout)" })),
+      ...m.litellm_steps.map((st) => copyBox(`${st.weight_pct}% to the canary, ${100 - st.weight_pct}% holdout`, st.yaml))));
+    return out;
+  }
+  const byMetric = (rowsP, bucket, key) => {
+    const v = rowsP.filter((r) => r.bucket === bucket && r.predicted[key] != null && r.measured[key] != null);
+    if (!v.length) return [null, null];
+    const med = (a) => { const x = [...a].sort((p, q) => p - q); return x[Math.floor(x.length / 2)]; };
+    return [med(v.map((r) => r.predicted[key])), med(v.map((r) => r.measured[key]))];
+  };
+  function calibrationView(cal) {
+    if (!cal.engine) return el("p", { class: "callout warn", text: (cal.reasons || [])[0] || "Nothing was graded." });
+    const g = cal.graded, th = cal.thresholds;
+    const rows = cal.constrained.map((m) => {
+      const x = g.metrics[m];
+      return [m.replace("_p90", " p90").replace("ttft", "TTFT").replace("tpot", "TPOT"),
+        `${x.heldout_pairs} of ${th.min_heldout_pairs}`,
+        x.coverage != null ? `${pct(x.coverage)} of ${pct(th.nominal_coverage)}` : "n/a",
+        x.mape != null ? `${pct(x.mape, 1)} (limit ${pct(th.max_mape)})` : "n/a",
+        x.decision_agreement != null ? pct(x.decision_agreement) : "n/a"];
+    });
+    const buckets = g.by_bucket.map((b) => {
+      const [pt, mt] = byMetric(cal.pair_rows, b.bucket, "ttft_p90");
+      const [pp, mp] = byMetric(cal.pair_rows, b.bucket, "tpot_p90");
+      return [`${b.bucket + 1}`, b.role, `${num(b.load_rps, 3)} req/s${b.load_fraction_of_capacity != null ? ` (${pct(b.load_fraction_of_capacity)} of capacity)` : ""}`,
+        String(b.windows), `${num(pt, 0)} → ${num(mt, 0)} ms`, b.ttft_p90_mape != null ? pct(b.ttft_p90_mape, 1) : "n/a",
+        `${num(pp, 1)} → ${num(mp, 1)} ms`, b.tpot_p90_mape != null ? pct(b.tpot_p90_mape, 1) : "n/a"];
+    });
+    return el("div", {},
+      el("p", { class: "phase-note", text: `Predicted by ${cal.engine} (${cal.vidur_model} on ${cal.vidur_device}, ${cal.requests_per_prediction} requests per load bucket) at the load each window actually saw; ${cal.pairs} window(s) in ${g.buckets} load bucket(s). Whole buckets are held out; the interval comes from the others.` }),
+      table(["Metric", "Held-out pairs", "Coverage of the 90% interval", "Held-out error (MAPE)", "SLO call matched"], rows),
+      el("h5", { class: "result-title", text: "Predicted → measured, by load (never pooled)" }),
+      table(["Bucket", "Role", "Load", "Windows", "TTFT p90", "Error", "TPOT p90", "Error"], buckets),
+      (cal.reasons || []).length ? el("div", { class: "callout warn" }, el("strong", { text: "Why not T2: " }),
+        el("ul", { class: "plain notes" }, cal.reasons.map((r) => el("li", { text: r })))) : null);
+  }
+  function savingsView(sv) {
+    if (!sv || !sv.available) return el("p", { class: "callout warn", text: (sv && sv.reason) || "No saving statement." });
+    const lines = sv.periods.filter((p) => !p.skipped).map((p) => [p.start.slice(0, 10), String(p.canary_requests), usd(p.baseline_usd), usd(p.infra_usd),
+      usd(p.residual_api_usd + p.ops_usd), el("strong", { text: usd(p.saving_usd) })]);
+    return el("div", {},
+      el("div", { class: "rt-stats" },
+        el("div", { class: "rt-stat" }, el("span", { class: "rt-label", text: "Measured saving" }), el("span", { class: "num rt-value", text: sv.mean_saving_usd_per_month != null ? `${usd(sv.mean_saving_usd_per_month)}/month` : "n/a" }), el("span", { class: "rt-sub", text: `over ${sv.counted_periods} bill period(s), at the canary's share of traffic` })),
+        el("div", { class: "rt-stat accent" }, el("span", { class: "rt-label", text: "Billable floor" }), el("span", { class: "num rt-value", text: sv.floor_usd_per_month != null ? `${usd(sv.floor_usd_per_month)}/month` : "none yet" }), el("span", { class: "rt-sub", text: sv.floor_basis || sv.floor_reason }))),
+      table(["Period", "Canary requests", "Counterfactual (API)", "Real bill", "Fallback + ops", "Saving"], lines),
+      el("p", { class: "phase-note", text: `${sv.basis}. Rates: ${sv.rates.model} at $${sv.rates.input_usd_per_mtok}/M in, $${sv.rates.output_usd_per_mtok}/M out, from the lock's pinned snapshot.` }));
+  }
+  async function canaryResults(byStage) {
+    const running = runningPanel(byStage.canaried, "Grading the prediction against your measurements. Vidur re-runs once per load level.");
+    const d = await api(`/api/projects/${served.project.id}/canary`);
+    const job = await lastJob(byStage.canaried);
+    const r = d.result;
+    const have = (k) => (d.evidence[k] || []).length > 0;
+    const step = (n, done, text) => el("li", { class: done ? "step-done" : "" }, el("span", { class: `pill ${done ? "good" : "neutral"}`, text: done ? "done" : String(n) }), ` ${text}`);
+    const out = [running, staleBanner(d.freshness), tierLine(d.tier),
+      section("How a canary works",
+        el("ol", { class: "plain notes" },
+          step(1, !!r, "Run Canaried. Orbis writes the manifest for what you registered. It never applies it."),
+          step(2, r && r.status === "measured", "You apply it, run shadow or weighted traffic with the frontier API kept as a holdout, and upload what you measured."),
+          step(3, r && r.status === "measured", "Run Canaried again: the prediction is graded, the tier is decided and the saving is written line by line.")))];
+    if (r) out.push(section("Manifest", ...manifestView(r.manifest)));
+    const windowS = el("input", { class: "field", type: "number", min: "60", max: "86400", step: "60",
+      value: (r && r.window_s) || 900, "aria-label": "Window length in seconds" });
+    const canRunCanary = byStage.canaried && byStage.canaried.can_start;
+    out.push(section("Window length",
+      el("p", { class: "phase-note", text: "Each window is one predicted-versus-measured comparison, and needs at least 50 successful requests. Use the window your trace was made for (the trace helper prints it); shorter windows give more comparisons in less time, with noisier p90s. T2 needs at least 20 held-out windows." }),
+      el("div", { class: "rt-controls" }, el("label", { class: "rt-field" }, el("span", { text: "Window length (seconds)" }), windowS),
+        el("button", { class: "button small", type: "button", disabled: !canRunCanary, title: canRunCanary ? null : "Canaried can start once Simulated is current",
+          onclick: async () => { await startStage(byStage.canaried, { window_s: Number(windowS.value) }); } }, "Run with this window"))));
+    out.push(uploader(CANARY_KINDS, "Per-request measurements for both arms, and the real infrastructure bill. " +
+      "Rows: ts, arm (canary | holdout), input_tokens, output_tokens, e2e_ms, ttft_ms, status, weight_pct, fallback."));
+    out.push(await evidenceList(CANARY_KINDS.map(([k]) => k)));
+    if (!r) return [...out.filter(Boolean), pipelineLog(job)];
+    if (r.status === "awaiting_measurements") {
+      out.push(el("p", { class: "callout", text: `${r.message} ${have("canary_requests") ? "" : "No measurements are uploaded yet."}` }));
+      return [...out.filter(Boolean), pipelineLog(job)];
+    }
+    const a = r.arms, cm = a.canary.metrics || {}, hm = a.holdout.metrics || {};
+    const armRow = (name, x, m) => [name, big(x.requests), `${x.errors} (${pct(x.requests ? x.errors / x.requests : 0, 1)})`, big(x.input_tokens + x.output_tokens),
+      m.ttft_p90 != null ? `${num(m.ttft_p90, 0)} ms` : "n/a", m.tpot_p90 != null ? `${num(m.tpot_p90, 1)} ms` : "n/a", m.e2e_p90 != null ? `${num(m.e2e_p90 / 1000, 2)} s` : "n/a"];
+    out.push(section("What was measured", table(["Arm", "Requests", "Errors", "Tokens", "TTFT p90", "TPOT p90", "End to end p90"],
+      [armRow("Canary (self-hosted)", a.canary, cm), armRow("Holdout (frontier API)", a.holdout, hm)]),
+      el("p", { class: "phase-note", text: `${r.windows.count} window(s) of ${r.window_s / 60} minutes had enough requests${r.windows.dropped.too_few_requests ? `; ${r.windows.dropped.too_few_requests} were too sparse and dropped` : ""}. Latency is over successful requests; errors are counted, not averaged in.` })));
+    if (r.rollout.length) out.push(section("Rollout: is each step safe to widen?", table(["Weight", "Requests", "Errors (canary vs holdout)", "TTFT p90", "TPOT p90", "Call"],
+      r.rollout.map((s2) => [`${s2.weight_pct}%`, big(s2.requests), `${s2.errors}/${s2.requests} vs ${s2.holdout_errors}/${s2.holdout_requests}`,
+        s2.metrics.ttft_p90 != null ? `${num(s2.metrics.ttft_p90, 0)} ms` : "n/a", s2.metrics.tpot_p90 != null ? `${num(s2.metrics.tpot_p90, 1)} ms` : "n/a",
+        el("span", { class: `pill ${s2.call === "go" ? "good" : "critical"}`, title: s2.reasons.join("; "), text: s2.call })]))));
+    out.push(section("Predicted against measured", calibrationView(r.calibration)));
+    out.push(section("Against your constraints", constraintChecks(r.constraint_checks, "Measured by the canary")));
+    out.push(section("Verified savings", savingsView(r.savings)));
+    out.push(el("ul", { class: "plain notes" }, r.limits.map((l) => el("li", { text: l }))));
+    return [...out.filter(Boolean), pipelineLog(job)];
+  }
+
+  // --- Stage 8: Drift watch -----------------------------------------------------------------------------------------
+  // Decision monitoring, not observability: it speaks only when the decision would change.
+  const SEVERITY = { critical: "critical", warn: "warn", info: "neutral" };
+  const CHECK_STATUS = { checked: ["good", "checked"], no_new_data: ["neutral", "no new traffic"], insufficient_data: ["warn", "too little data"], failed: ["critical", "failed"] };
+  function signalRows(signals) {
+    return signals.map((s2) => {
+      if (!s2.assessable) return [s2.label, "–", "–", "–", el("span", { class: "pill neutral", title: s2.why, text: "not assessable" })];
+      const detail = s2.median_before != null ? ` (median ${num(s2.median_before, 0)} → ${num(s2.median_after, 0)})`
+        : s2.level_change != null ? ` (${(s2.level_change * 100).toFixed(0)}% per day)` : "";
+      return [el("span", { title: s2.method || null, text: s2.label + detail }), num(s2.effect, 3), num(s2.floor, 3), s2.ratio != null ? `${num(s2.ratio, 1)}×` : "n/a",
+        el("span", { class: `pill ${s2.material ? "critical" : "good"}`, text: s2.material ? "beats the noise" : "within noise" })];
+    });
+  }
+  function decisionView(dec) {
+    if (!dec) return null;
+    const w = dec.would_change;
+    const row = (label, changed, text) => [label, el("span", { class: `pill ${changed ? "critical" : "good"}`, text: changed ? "would change" : "unchanged" }), text];
+    const rec = dec.recommendation;
+    const rows = [
+      row("Recommended configuration", w.recommendation, rec ? `${rec.before_label} → ${rec.now_label}` : "a managed endpoint has no configuration to change"),
+      row("Latency and capacity", w.slo_or_capacity, !dec.capacity ? "measured by the probe"
+        : dec.slo && dec.slo.cannot_serve ? `deployed ${dec.capacity.deployed_replicas} replica(s); they can't serve the new request sizes`
+        : `deployed ${dec.capacity.deployed_replicas} replica(s); the new peak needs ${dec.capacity.needed_replicas_at_new_peak ?? "n/a"}`),
+      row("Cost", w.cost, dec.cost.now_usd_per_month == null ? "can't be priced: the deployed configuration can't serve the new request sizes"
+        : `${usd(dec.cost.before_usd_per_month)} → ${usd(dec.cost.now_usd_per_month)} a month (${dec.cost.change_pct != null ? `${dec.cost.change_pct >= 0 ? "+" : ""}${dec.cost.change_pct.toFixed(0)}%` : "n/a"}; threshold ${dec.cost.threshold_pct}%)`),
+      row("Your constraints", w.constraints, dec.constraints && dec.constraints.newly_broken.length ? `newly broken: ${dec.constraints.newly_broken.join(", ")}` : "none newly broken")];
+    return el("div", {}, table(["Would the decision change?", "", "On the new traffic"], rows),
+      dec.reasons.length ? el("ul", { class: "plain notes" }, dec.reasons.map((x) => el("li", { text: x }))) : null,
+      el("p", { class: "phase-note", text: `New traffic: ${dec.traffic_basis}. The same roofline Stage 5 prices with (T0): it asks whether the answer differs, not what the latency will be.` }));
+  }
+  async function monitoringResults(byStage) {
+    const running = runningPanel(byStage.monitored, "Setting up the watch and running its first check…");
+    const d = await api(`/api/projects/${served.project.id}/monitoring`);
+    const job = await lastJob(byStage.monitored);
+    const m = d.monitor;
+    const out = [running, staleBanner(d.freshness), tierLine(d.tier, "Not calibrated: run a canary and read its reasons to earn the calibrated tier. Drift can only take it back once earned.")];
+    const interval = el("input", { class: "field", type: "number", min: "0.25", step: "any", value: m ? m.interval_hours : d.defaults.interval_hours, "aria-label": "Check every (hours)" });
+    const costPct = el("input", { class: "field", type: "number", min: "1", max: "100", step: "any", value: m ? m.cost_alert_pct : d.defaults.cost_alert_pct, "aria-label": "Cost alert threshold (percent)" });
+    const canStart = byStage.monitored && byStage.monitored.can_start;
+    const settings = el("div", { class: "rt-controls" },
+      el("label", { class: "rt-field" }, el("span", { text: "Check every (hours)" }), interval),
+      el("label", { class: "rt-field" }, el("span", { text: "Alert when cost moves more than (%)" }), costPct),
+      m ? el("button", { class: "button small", type: "button", onclick: async () => {
+        try { await api(`/api/projects/${served.project.id}/monitoring`, { method: "PUT", body: JSON.stringify({ interval_hours: Number(interval.value), cost_alert_pct: Number(costPct.value) }) }); toast("Saved."); renderPhases(); }
+        catch (err) { toast(err.message); }
+      } }, "Save settings")
+        : el("button", { class: "button", type: "button", disabled: !canStart, title: canStart ? null : "Drift watch starts once Canaried is current",
+          onclick: async () => { await startStage(byStage.monitored, { interval_hours: Number(interval.value), cost_alert_pct: Number(costPct.value) }); } }, "Start watching"));
+    if (!m) {
+      out.push(section("Start the watch", el("p", { class: "phase-note", text: "Baselined on the traffic the decision was made on. After each check Orbis re-runs the cheap simulator on the new traffic and speaks only if the recommendation, the SLO or the cost would change. Upload new gateway logs or usage exports as traffic accrues." }), settings));
+      out.push(el("ul", { class: "plain notes" }, d.limits.map((l) => el("li", { text: l }))));
+      return [...out.filter(Boolean), pipelineLog(job)];
+    }
+    const onOff = el("button", { class: "button small", type: "button", onclick: async () => {
+      try { await api(`/api/projects/${served.project.id}/monitoring`, { method: "PUT", body: JSON.stringify({ enabled: !m.enabled }) }); renderPhases(); } catch (err) { toast(err.message); }
+    } }, m.enabled ? "Switch off" : "Switch on");
+    const now = el("button", { class: "button small", type: "button", disabled: !m.enabled, onclick: async () => {
+      try { await api(`/api/projects/${served.project.id}/monitoring/check`, { method: "POST" }); toast("Checking now…"); setTimeout(renderPhases, 2500); } catch (err) { toast(err.message); }
+    } }, "Check now");
+    out.push(section("The watch",
+      el("div", { class: "rt-stats" },
+        el("div", { class: "rt-stat" }, el("span", { class: "rt-label", text: "Status" }), el("span", { class: "num rt-value", text: m.enabled ? "Watching" : "Off" }), el("span", { class: "rt-sub", text: `every ${m.interval_hours} h` })),
+        el("div", { class: "rt-stat" }, el("span", { class: "rt-label", text: "Last check" }), el("span", { class: "num rt-value", text: m.last_checked_at ? formatDate(m.last_checked_at) : "never" }), el("span", { class: "rt-sub", text: m.next_check_at ? `next ${formatDate(m.next_check_at)}` : "" })),
+        el("div", { class: "rt-stat" }, el("span", { class: "rt-label", text: "Calibration" }), el("span", { class: "num rt-value", text: m.calibration_valid ? "Standing" : "Taken back" }), el("span", { class: "rt-sub", text: m.invalidated_reason || "no drift has invalidated it" }))),
+      settings, el("div", { class: "rt-controls" }, now, onOff),
+      el("p", { class: "phase-note", text: d.webhook ? "New alerts are also posted to your webhook." : "Alerts stay in the app (set ORBIS_ALERT_WEBHOOK_URL to also post them to Slack or a webhook)." })));
+    // alerts first: they're what the person came for
+    const open = d.alerts.filter((a) => !a.acknowledged_at), done = d.alerts.filter((a) => a.acknowledged_at);
+    const alertCard = (a) => el("article", { class: `option alert-${a.severity}` },
+      el("div", { class: "option-top" }, el("div", { class: "option-title" },
+        el("span", { class: `pill ${SEVERITY[a.severity] || "neutral"}`, text: a.severity }), el("span", { class: "option-name", text: a.title }),
+        el("span", { class: "option-how", text: `${formatDate(a.created_at)} · ${a.kind.replaceAll("_", " ")}` }))),
+      el("p", { text: a.message }),
+      el("div", { class: "rt-controls" },
+        a.redecide_stage && byStage[a.redecide_stage] ? el("button", { class: "button small", type: "button", disabled: !byStage[a.redecide_stage].can_start,
+          onclick: async () => { await startStage(byStage[a.redecide_stage]); } }, `Re-decide: run ${byStage[a.redecide_stage].label}`) : null,
+        a.acknowledged_at ? el("span", { class: "seen", text: `acknowledged ${formatDate(a.acknowledged_at)}` })
+          : el("button", { class: "button small", type: "button", onclick: async () => {
+            try { await api(`/api/projects/${served.project.id}/monitoring/alerts/${a.id}/ack`, { method: "POST" }); renderPhases(); } catch (err) { toast(err.message); }
+          } }, "Acknowledge"),
+        a.delivery_error ? el("span", { class: "seen", text: `webhook failed: ${a.delivery_error}` }) : null));
+    out.push(section(open.length ? `Alerts (${open.length} open)` : "Alerts",
+      open.length ? open.map(alertCard) : el("p", { class: "callout", text: "Nothing needs your attention: no alert is open." }),
+      done.length ? el("details", { class: "bill subtle" }, el("summary", {}, chevron(), el("span", { text: `Acknowledged (${done.length})` })), ...done.map(alertCard)) : null));
+    const L = d.latest;
+    if (L) {
+      const [cls, word] = CHECK_STATUS[L.status] || ["neutral", L.status];
+      const verdict = L.material && L.decision_changes ? ["warn", "The traffic moved and the decision would change."]
+        : L.material ? ["", "The traffic moved, but nothing you decided would change."] : ["good", L.status === "checked" ? "The traffic is within the noise of the baseline." : "Nothing to compare yet."];
+      out.push(section("Latest check",
+        el("div", { class: `verdict ${verdict[0]}` }, el("strong", { text: verdict[1] }), el("span", { class: "seen", text: `${formatDate(L.checked_at)} · compared as ${L.summary.basis}${L.summary.new_evidence.files.length ? ` · ${L.summary.new_evidence.records} new record(s) from ${L.summary.new_evidence.files.length} file(s)` : ""}` })),
+        L.report ? table(["Signal", "Effect", "Noise floor", "× floor", ""], signalRows(L.report.signals)) : el("p", { class: "callout", text: "No new traffic since the baseline: upload gateway logs or a usage export to compare." }),
+        L.report ? el("p", { class: "phase-note", text: "Each floor is the largest the same statistic reached between random halves (or resamples) of the baseline: the noise this customer's own traffic makes. Only request sizes together, the request rate and burstiness can trigger; the single-length views say what moved." }) : null,
+        decisionView(L.decision),
+        L.exogenous && L.exogenous.available && L.exogenous.cost_now != null ? el("p", { class: "phase-note", text: `Prices: the registered configuration costs ${usd(L.exogenous.cost_then)} → ${usd(L.exogenous.cost_now)} a month at today's snapshots (${L.exogenous.price_change_pct != null ? `${L.exogenous.price_change_pct >= 0 ? "+" : ""}${L.exogenous.price_change_pct.toFixed(0)}%` : "n/a"}).` }) : null));
+    }
+    if (d.checks.length) out.push(el("details", { class: "bill subtle" }, el("summary", {}, chevron(), el("span", { text: `Check history (${d.checks.length})` })),
+      table(["When", "Result", "Moved", "Decision", "New alerts"], d.checks.map((c) => {
+        const [k, w2] = CHECK_STATUS[c.status] || ["neutral", c.status];
+        return [formatDate(c.checked_at), el("span", { class: `pill ${k}`, title: c.summary.error || null, text: w2 }), c.material ? "yes" : "no", c.decision_changes ? "would change" : "same", (c.summary.alerts || []).join(", ") || "–"];
+      }))));
+    out.push(uploader(TRAFFIC_KINDS, "New traffic since the baseline: gateway logs or a usage export. The next check compares it with the baseline (Check now to see it straight away). Remove a file to take it out of the comparison."));
+    out.push(await evidenceList(TRAFFIC_KINDS.map(([k]) => k)));
+    out.push(el("ul", { class: "plain notes" }, d.limits.map((l) => el("li", { text: l }))));
+    return [...out.filter(Boolean), pipelineLog(job)];
   }
 
   const routingStates = new Map();  // workload -> { model, share }: the routing view's choices

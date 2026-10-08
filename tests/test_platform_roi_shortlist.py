@@ -377,6 +377,63 @@ def test_simulated_follows_what_was_actually_registered_not_the_original_lock(pl
     assert after["result"] is None and "eligible:" in after["reason"] and "a100" in after["reason"]
 
 
+def test_lock_records_prefilled_requirements_routes_and_baseline_by_default(platform):
+    """3.1 of the Stage 5/6 brief: a lock made without its own requirements gets the shortlist's prefilled
+    defaults for that workload, plus the workload's routes and its stay-on-API baseline -- Stage 5/6's contract
+    with Stage 4."""
+    project_id = project_with_traffic(platform, "gpt-4o", requests_per_day=400_000)
+    run_stage(platform, project_id, "roi_assessed")
+    run_stage(platform, project_id, "shortlisted")
+    doc = platform.get(f"/api/projects/{project_id}/shortlist").json()["shortlist"]
+    (group,) = doc["groups"]
+    assert "performance_requirements" in group
+    req = group["performance_requirements"]
+    assert req["ttft_ms"] > 0 and req["tpot_ms"] > 0 and req["min_replicas"] >= 1
+    assert req["growth"] == 1.0 and isinstance(req["precisions"], list)
+
+    pick = next(c for c in group["candidates"] if c["kind"] == "self_host")
+    locked = run_stage(platform, project_id, "locked", {"candidate_id": pick["id"]})
+    assert locked["status"] == "succeeded", locked["error"]
+    record = platform.get(f"/api/projects/{project_id}/lock").json()["lock"]["record"]
+    assert record["requirements"] == req
+    assert record["routes"] and record["routes"][0]["provider"] == "openai"
+    assert record["baseline"]["kind"] == "frontier_api"
+
+
+def test_lock_accepts_the_customers_own_confirmed_or_edited_requirements(platform):
+    project_id = project_with_traffic(platform, "gpt-4o", requests_per_day=400_000)
+    run_stage(platform, project_id, "roi_assessed")
+    run_stage(platform, project_id, "shortlisted")
+    group = platform.get(f"/api/projects/{project_id}/shortlist").json()["shortlist"]["groups"][0]
+    pick = next(c for c in group["candidates"] if c["kind"] == "self_host")
+    edited = {"ttft_ms": 500.0, "ttft_percentile": "p95", "tpot_ms": 20.0, "growth": 2.0, "min_replicas": 3}
+    locked = run_stage(platform, project_id, "locked", {"candidate_id": pick["id"], "requirements": edited})
+    assert locked["status"] == "succeeded", locked["error"]
+    record = platform.get(f"/api/projects/{project_id}/lock").json()["lock"]["record"]
+    assert record["requirements"] == edited
+
+    bad = run_stage(platform, project_id, "locked", {"candidate_id": pick["id"], "requirements": "not-an-object"},
+                    expect=409)
+    assert "must be an object" in bad["detail"]
+
+
+def test_registration_replay_refuses_a_route_with_no_request_sample(platform):
+    """5.2/3.5's precondition, at the API level: the demo project here only has a usage export (no gateway logs
+    or traces), so its route has measured volume but no per-request sample -- replay mode must refuse rather than
+    measure a guessed workload, naming the route that's missing one."""
+    project_id = project_with_traffic(platform, "gpt-4o", requests_per_day=400_000)
+    run_stage(platform, project_id, "roi_assessed")
+    run_stage(platform, project_id, "shortlisted")
+    group = platform.get(f"/api/projects/{project_id}/shortlist").json()["shortlist"]["groups"][0]
+    assert group["performance_requirements"]["ttft_ms"] > 0  # the lock will have requirements to record
+    pick = next(c for c in group["candidates"] if c["kind"] == "self_host")
+    run_stage(platform, project_id, "locked", {"candidate_id": pick["id"]})
+
+    refused = run_stage(platform, project_id, "registered", {"mode": "replay", "replay_fixture": "x.json"},
+                        expect=409)
+    assert "gateway logs or traces" in refused["detail"] and "openai/gpt-4o" in refused["detail"]
+
+
 def test_registration_measure_runs_the_stub_provider_and_caches_it(platform):
     """Stage 5's real-hardware touch (orbis.platform.measurement), at the API level: with no real provider
     configured, it answers from the stub -- spends nothing, never claims T1 -- and the same (model, GPU, TP,
