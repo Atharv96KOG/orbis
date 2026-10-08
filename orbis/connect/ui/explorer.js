@@ -1817,12 +1817,15 @@
       text: "Every cloud, every accelerator, three ways to pay (rent, buy, pay per use) and managed open-weight " +
             "endpoints, narrowed to a handful of candidates beside staying on the API. Then one is locked as a signed " +
             "decision record." },
-    { n: 5, title: "Registration run", stages: ["registered"], milestone: "M5",
-      text: "The one hardware touch: the locked model profiled on the locked GPU and benchmarked against a " +
-            "replay of real traffic, under a hard budget cap." },
-    { n: 6, title: "Simulation", stages: ["simulated"], milestone: "M5",
-      text: "The simulator calibrated against the registration's measurements, then thousands of " +
-            "configurations around the lock, each with its own confidence." },
+    { n: 5, title: "Measure", stages: ["registered"], milestone: "M5",
+      text: "The one hardware touch, priced before it's spent: what measuring the locked model on one locked GPU " +
+            "is worth, the exact benchmark to run (your traffic's sizes and burstiness, at load levels around its " +
+            "estimated capacity), and the results back in. The measurement replaces the speed estimate everything " +
+            "else was sized on." },
+    { n: 6, title: "Size and configure", stages: ["simulated"], milestone: "M5",
+      text: "How to run it: replicas for your required peak, GPUs per replica, precision and the batch limit, " +
+            "chosen as the cheapest that meets your latency targets even if the speed lands at the slow end. " +
+            "Written out as the launch settings (vLLM, Docker, Kubernetes, EC2), with what it costs and saves." },
     { n: 7, title: "Canary", stages: ["canaried"], milestone: "M6",
       text: "Shadow, then weighted canary traffic on the recommended configuration. Predicted versus measured " +
             "results earn the calibrated tier, and verified savings become the invoice." },
@@ -2499,7 +2502,7 @@
   // it has no quality rating at all, so it can never pass the "parity" chip on its own merits, and hiding it there
   // (the default whenever any rated option exists) would defeat the whole reason it's offered: to always be
   // lockable for Stage 5/6, whatever else ranks ahead of it.
-  const inFilter = (c, f) => !!c.simulatable || f === "all" ||
+  const inFilter = (c, f) => f === "all" ||
     (f === "parity" ? atParity(c) : f === "cloud" ? !!c.cloud : optionKind(c) === f);
   const listStates = new Map();  // workload -> {filter, sort}: kept across re-renders, separate per workload
   const optionKind = (c) => (c.kind === "managed_endpoint" ? "managed_endpoint" : c.kind === "self_host"
@@ -2560,6 +2563,11 @@
     const running = runningPanel(byStage.registered, "Registering, sizing your configuration to the traffic peak…");
     const first = await api(`/api/projects/${served.project.id}/registration`);
     if (!first.plan) return [running, el("p", { class: "callout warn", text: first.reason || "Lock a candidate in phase 4 first: registration uses what was locked." })];
+    if (first.plan.path === "hardware" && first.plan.measurement && !first.plan.configured_by) {
+      pendingConfig.registered = null;
+      return [running, staleBanner(first.freshness), await constraintsPanel(first.plan.constraints && first.plan.constraints.applied),
+        ...measurementView(first.plan, byStage), pipelineLog(await lastJob(byStage.registered))];
+    }
     const box = el("div", { class: "reg" });
     const candidateId = first.plan.selected && first.plan.selected.candidate_id;
     if (candidateId !== pendingConfig.for) { pendingConfig.registered = null; pendingConfig.for = candidateId; }
@@ -2719,6 +2727,168 @@
     notes.push(el("p", { class: "phase-note", text: `Cost for your configuration: ${b.cost_basis}. It isn't directly comparable with the shortlist's figure, which prices the locked way of buying (${a.acquisition}).` }));
     return el("div", {}, table(["", "As locked", "Your configuration"], rows), ...notes);
   }
+
+  // --- Phase 5: what measuring is worth, the plan, the kit, and what came back ------------------------------------
+  const ms0 = (v) => (typeof v === "number" && Number.isFinite(v) ? `${Math.round(v).toLocaleString()} ms` : "n/a");
+  const ms1 = (v) => (typeof v === "number" && Number.isFinite(v) ? `${v.toFixed(1)} ms` : "n/a");
+  const rps = (v) => (typeof v === "number" && Number.isFinite(v) ? `${v < 10 ? v.toFixed(2) : v.toFixed(1)} req/s` : "n/a");
+  const statBox = (label, value, sub = "", cls = "") => el("div", { class: `rt-stat ${cls}` },
+    el("span", { class: "rt-label", text: label }), el("span", { class: "num rt-value", text: value ?? "n/a" }),
+    sub ? el("span", { class: "rt-sub", text: sub }) : null);
+  function requirementsTable(req, sources) {
+    const src = sources || {};
+    return table(["Requirement", "Value", "Set by"], [
+      ["First token (p95)", `≤ ${ms0(req.ttft_ms)}`, src.ttft_ms || "the lock"],
+      ["Time per output token (p95)", `≤ ${ms1(req.tpot_ms)}`, src.tpot_ms || "the lock"],
+      ["Traffic to plan for", req.growth === 1 ? "today's peak" : `${req.growth}× today's peak`, src.growth || "the lock"],
+      ["Spare capacity", `at least ${req.min_replicas} replicas, one spare (N+1)`, "the lock"],
+      ["Precisions allowed", (req.precisions || []).join(", "), "the lock"],
+      ["Monthly budget", req.max_budget_usd_per_month ? usd(req.max_budget_usd_per_month) : "no limit", "constraints panel"]]);
+  }
+  function fixesBlock(title, reason, fixes) {
+    return el("div", { class: "verdict warn" }, el("strong", { text: title }), el("span", { text: reason }),
+      fixes && fixes.length ? el("ul", { class: "plain" }, fixes.map((f) => el("li", { text: f }))) : null);
+  }
+  function resultsUploader(byStage) {
+    const file = el("input", { class: "field", type: "file", accept: ".jsonl,.json", "aria-label": "Benchmark results file" });
+    return el("form", { class: "uploader", onsubmit: async (e) => {
+      e.preventDefault();
+      const f = file.files && file.files[0];
+      if (!f) { toast("Choose orbis-benchmark.jsonl first."); return; }
+      try {
+        const res = await fetch(`/api/projects/${served.project.id}/evidence/registration_results?name=${encodeURIComponent(f.name)}`,
+          { method: "PUT", credentials: "same-origin", body: f });
+        const body = await res.json().catch(() => null);
+        if (!res.ok) throw new Error(body && body.detail ? String(body.detail) : `The server answered ${res.status}.`);
+        toast(`${f.name} uploaded. Re-running Measure with it…`);
+        if (byStage.registered && byStage.registered.can_start) await startStage(byStage.registered, {});
+        else renderPhases();
+      } catch (err) { toast(err.message); }
+    } }, file, el("button", { class: "button small", type: "submit" }, "Upload results"));
+  }
+  function measurementView(p, byStage) {
+    const m = p.measurement, s = p.selected;
+    const head = el("div", { class: `verdict ${m.measured ? "good" : "neutral"}` },
+      el("strong", { text: m.measured ? `Measured: ${s.model} on ${m.hardware.gpu}` : `Measure before you commit: ${s.model} on ${m.hardware.gpu}` }),
+      el("span", { text: `${m.hardware.provider} · ${ACQ_WORDS[m.hardware.acquisition] || m.hardware.acquisition} · ${m.hardware.instance_type || ""} · replaces ${s.replaces || "your current model"}` }),
+      el("span", { class: "seen id", text: `Locked ${formatDate(p.from_lock.locked_at)} · signature verified · ${m.measured ? "speed measured on your benchmark (T1)" : "speed is still an estimate (T0)"}` }));
+    if (!m.available) return [head, el("p", { class: "callout warn", text: m.reason })];
+    const out = [head];
+    if (m.refused) out.push(fixesBlock("Refused: this GPU can't meet your requirements", m.reason, m.fixes));
+    const v = m.value_of_measuring, kit = m.kit, adv = m.advice;
+    if (adv) out.push(el("div", { class: `verdict ${adv.recommended ? "good" : "neutral"}` },
+      el("strong", { text: adv.recommended ? "Recommended: measure before you commit" : "Optional: measuring won't change what you deploy" }),
+      ...(adv.recommended ? adv.reasons : adv.already_fine).map((r) => el("span", { text: r.charAt(0).toUpperCase() + r.slice(1) + "." })),
+      adv.recommended ? null : el("span", { text: "Run it anyway if you want the latency confirmed on hardware before going live." })));
+    if (v && kit) {
+      const months = v.commitment_months;
+      out.push(section("What measuring is worth",
+        el("div", { class: "rt-stats" },
+          statBox("Safe size today", `${v.gpus_now} GPUs`, `${v.safe_replicas_now} replicas · ${usd(v.safe_cost_now)}/month`),
+          statBox("Safe size after measuring", `${v.gpus_after} GPUs`, `${v.safe_replicas_after} replicas · ${usd(v.safe_cost_after)}/month`),
+          statBox("Expected saving", `${usd(v.saving_usd_per_month)}/month`, months ? `${usd(v.saving_over_commitment_usd)} over the ${months}-month commitment` : `${usd(v.saving_usd_per_month * 12)} a year`, v.saving_usd_per_month > 0 ? "good" : ""),
+          statBox("Cost of measuring", kit.quote_usd != null ? usd(kit.quote_usd) : "n/a", `${kit.gpu_hours} GPU-hours${v.payback_days != null ? ` · pays back in ${v.payback_days < 1 ? "under a day" : `${Math.ceil(v.payback_days)} days`}` : ""}`, "accent")),
+        el("p", { class: "phase-note", text: `${v.basis}. The saving assumes the measurement lands on today's middle estimate; if the GPU turns out faster the saving grows, if slower you learn it before signing. Test GPU priced at ${m.test_rate_basis}.` })));
+    }
+    out.push(section("Your requirements", requirementsTable(m.requirements, m.requirement_sources),
+      el("p", { class: "phase-note", text: "Set at the lock; change the latency targets or budget in the constraints panel above, then run Measure again." })));
+    if (m.tests && m.tests.length) {
+      out.push(section("What gets measured",
+        table(["Setting", "Estimated per replica", "First token (p95 prompt)", "Per output token"],
+          m.tests.map((t, i) => [`${i === 0 ? "★ " : ""}${t.label}`, rps(t.predicted.requests_per_s), ms0(t.predicted.ttft_ms), ms1(t.predicted.tpot_ms)])),
+        table(["Setting", "Load levels (requests/s)", "Requests", "Minutes"], m.tests.map((t) => {
+          const ls = kit.levels.filter((l) => l.setting === t.key);
+          return [t.label, ls.map((l) => (l.rate_rps < 10 ? l.rate_rps.toFixed(2) : l.rate_rps.toFixed(1))).join(" · "),
+            ls.reduce((a, l) => a + l.requests, 0).toLocaleString(), String(Math.round(ls.reduce((a, l) => a + l.minutes, 0)))];
+        })),
+        el("p", { class: "phase-note", text: `★ is what Stage 6 would deploy today; the others are its nearest alternatives. Load levels run at 50%, 75%, 100%, 125% and 150% of the estimate, to find where it really breaks, each at your traffic's burstiness (gamma shape ${kit.burstiness}, burstier than Poisson when under 1) with ${kit.sizes.basis}. Quote: ${kit.quote_basis}.` })));
+      out.push(section(`Run it on one ${m.hardware.gpu}`,
+        el("p", { class: "phase-note", text: "On a machine with the locked GPU (your account, or a rented one), with vLLM installed. Run each step, then upload the collected file; Measure re-runs with it. Nothing here touches your production." }),
+        el("details", { class: "bill subtle", open: !!(adv && adv.recommended) || null },
+          el("summary", {}, chevron(), el("span", { text: `The benchmark kit: ${kit.steps.length} setting${kit.steps.length > 1 ? "s" : ""}, ${kit.levels.length} load runs` })),
+          ...kit.steps.flatMap((st, i) => [copyBox(`${i + 1}. Start the server: ${st.label}`, st.server),
+            copyBox(`${i + 1}b. Replay the load levels (in a second shell)`, st.load_runs.join("\n\n"))]),
+          copyBox("Last: collect the results", kit.collect)),
+        resultsUploader(byStage)));
+    }
+    if (m.uploads && m.uploads.problems && m.uploads.problems.length) out.push(el("p", { class: "callout warn", text: `Some results couldn't be read: ${m.uploads.problems.slice(0, 3).join("; ")}` }));
+    if (m.levels && m.levels.length) {
+      const c = m.calibration;
+      out.push(section("What was measured",
+        c ? el("div", { class: "rt-stats" },
+          statBox("Capacity per replica", rps(c.capacity_rps), `within your latency targets · ${c.passing_levels} of ${c.levels} levels passed`, "good"),
+          statBox("Against the estimate", `${c.efficiency}×`, `estimated ${rps(c.predicted_rps)} at full speed`),
+          statBox("Speed range now", `±${Math.round(c.tolerance * 100)}%`, "was 0.6×–1.3× before measuring")) : null,
+        table(["Setting", "Offered", "Served", "First token p95", "Per token p95", "Failed", ""],
+          m.levels.map((l) => [l.setting, rps(l.rate), rps(l.achieved_rps), `${ms0(l.ttft_p95_ms)} (est. ${ms0(l.predicted_ttft_ms)})`,
+            `${ms1(l.tpot_p95_ms)} (est. ${ms1(l.predicted_tpot_ms)})`, l.failed != null ? String(l.failed) : "n/a",
+            el("span", { class: `pill ${l.meets ? "good" : "critical"}`, text: l.meets ? "meets" : "misses" })])),
+        el("p", { class: "phase-note", text: "Capacity is the highest load that kept up (served 95% of what was offered, under 1% failed) with both latency percentiles inside your targets. Stage 6 now sizes on it." })));
+    }
+    if (m.notes && m.notes.length) out.push(el("ul", { class: "plain notes" }, m.notes.map((n) => el("li", { text: n }))));
+    return out;
+  }
+
+  // --- Phase 6: the deployment ------------------------------------------------------------------------------------
+  function deployView(d, byStage) {
+    const r = d.result;
+    if (!r.available) return [el("div", { class: "verdict neutral" }, el("strong", { text: "Nothing to size" }), el("span", { text: r.reason }))];
+    if (r.refused) return [fixesBlock("Refused: no setting on this GPU meets your requirements", r.refusal.reason, r.refusal.fixes),
+      section("Your requirements", requirementsTable(r.requirements, r.requirement_sources))];
+    const dep = r.deployment, roi = r.roi, conf = r.confidence, today = roi.deployment_usd_per_month;
+    const measured = r.tier === "T1_profiled";
+    const out = [
+      d.preview ? el("p", { class: "callout", text: "Preview: run Size and configure to record it as this stage's result." }) : null,
+      el("div", { class: "verdict good" },
+        el("strong", { text: `Deploy ${dep.safe_replicas} × ${r.model} on ${r.gpu}${dep.tp > 1 ? ` (${dep.tp} GPUs per replica)` : ""}, ${dep.precision}` }),
+        el("span", { text: `${r.provider} · ${ACQ_WORDS[r.acquisition] || r.acquisition} · ${r.instance_type}${dep.autoscale ? ` · autoscale ${dep.autoscale_min}–${dep.safe_replicas} replicas` : " · fixed size"} · batch limit ${dep.max_num_seqs} · ${dep.gpus} GPUs billed` }),
+        el("span", { class: "seen id", text: `${measured ? "Speed measured in Stage 5 (T1)" : "Speed estimated (T0): sized for the slow end"} · ${formatDate(r.generated_at)}` })),
+      el("div", { class: "rt-stats" },
+        statBox("Today on the API", roi.api_today_usd_per_month != null ? `${usd(roi.api_today_usd_per_month)}/mo` : "n/a", r.workload || ""),
+        statBox("This deployment", `${usd(today.p50)}/mo`, `range ${range(today)} · ±${roi.range_pct ?? "?"}%`, "accent"),
+        roi.saving_usd_per_month && roi.saving_usd_per_month.safe < 0
+          ? statBox("Costs more than the API", `${usd(-roi.saving_usd_per_month.safe)}/mo`, "at the safe size: self-hosting this workload doesn't pay", "warn")
+          : statBox("Saving", roi.saving_usd_per_month ? `${usd(roi.saving_usd_per_month.safe)}/mo` : "n/a", roi.saving_usd_per_month ? `at the safe size · ${usd(roi.saving_usd_per_year_safe)} a year · typical ${usd(roi.saving_usd_per_month.typical)}/mo` : "", "good"),
+        statBox("Stage 4 estimated", roi.stage4_estimate_usd_per_month && roi.stage4_estimate_usd_per_month.p50 != null ? `${usd(roi.stage4_estimate_usd_per_month.p50)}/mo` : "n/a", roi.stage4_range_pct != null ? `±${roi.stage4_range_pct}% before sizing` : "")),
+      el("p", { class: `callout ${measured ? "" : "warn"}`, text: `${conf.basis}. Next: ${conf.next_step}.` }),
+      section("Launch it",
+        el("p", { class: "phase-note", text: `The same deployment four ways. ${r.hf_id} is downloaded from Hugging Face on first start.` }),
+        copyBox("vLLM (one replica)", dep.launch.vllm),
+        copyBox("Docker", dep.launch.docker),
+        copyBox(`Kubernetes (${dep.safe_replicas} replicas${dep.autoscale ? `, autoscaled from ${dep.autoscale_min}` : ""})`, dep.launch.kubernetes),
+        copyBox(`${dep.launch.startup_script_title}: ${dep.launch.fleet.instances} × ${dep.launch.fleet.instance_type}, ${dep.launch.fleet.replicas_per_instance} replica${dep.launch.fleet.replicas_per_instance > 1 ? "s" : ""} each`, dep.launch.startup_script),
+        dep.launch.note ? el("p", { class: "callout warn", text: dep.launch.note }) : null),
+      section("Why these settings", table(["Setting", "Value", "Why"],
+        dep.flags.map((f) => [el("code", { text: f.flag }), f.value === null ? "on" : String(f.value), f.why]))),
+      section("One replica, as sized",
+        el("div", { class: "rt-stats" },
+          statBox("Serves", rps(dep.per_replica.requests_per_s), `at full estimated speed · ${Math.round(dep.per_replica.output_tokens_per_s)} output tokens/s`),
+          statBox("First token", ms0(dep.per_replica.ttft_ms), `a p95-length prompt · target ${ms0(r.requirements.ttft_ms)}`),
+          statBox("Per output token", ms1(dep.per_replica.tpot_ms), `target ${ms1(r.requirements.tpot_ms)}`),
+          statBox("Memory", `${dep.per_replica.weights_gb} GB weights`, `${dep.per_replica.batch} of up to ${dep.per_replica.max_batch} sequences`)),
+        el("p", { class: "phase-note", text: `Replicas needed: ${dep.replicas.p10}–${dep.replicas.p90} across the speed range (${r.speed_range[0]}×–${r.speed_range[1]}× the estimate), including one spare; sized for 9 cases out of 10.${(dep.notes || []).length ? " " + dep.notes.join(". ") + "." : ""}` })),
+      section("Sized for", table(["Traffic", "Peak", "Replicas", "GPUs", "Monthly cost"],
+        r.scenarios.map((x) => [x.label, rps(x.peak_rps), String(x.safe_replicas), String(x.gpus), range(x.cost_usd_per_month)]))),
+      section("What faster would cost",
+        new Set(r.tradeoff.filter((x) => x.feasible).map((x) => Math.round(x.safe_cost_usd_per_month))).size === 1
+          ? el("p", { class: "callout", text: "Tighter latency costs nothing extra here: every setting below still fits in the GPUs you pay for." }) : null,
+        table(["Tighten", "First token", "Per output token", "Cheapest safe deployment", "Setting"],
+        r.tradeoff.map((x) => [x.is_requirement ? el("strong", { text: "your targets" }) : x.metric, ms0(x.ttft_ms), ms1(x.tpot_ms),
+          x.feasible ? `${usd(x.safe_cost_usd_per_month)}/mo` : "not possible on this GPU", x.setting || "–"]))),
+      section(`Settings compared (${r.considered})`, table(["", "Setting", "Sizing", "Replicas", "GPUs", "Monthly (P10–P90)", "Per replica"],
+        r.options.map((o, i) => [i === 0 ? el("strong", { text: "★" }) : String(i + 1), o.label, o.autoscale ? `autoscaled from ${o.autoscale_min}` : "fixed",
+          String(o.safe_replicas), String(o.gpus), range(o.cost_usd_per_month), rps(o.per_replica.requests_per_s)]))),
+    ];
+    if (r.ruled_out && r.ruled_out.length) out.push(el("details", { class: "bill subtle" }, el("summary", {}, chevron(), el("span", { text: `Ruled out (${r.ruled_out.length})` })),
+      el("ul", { class: "plain" }, r.ruled_out.map((x) => el("li", { text: x })))));
+    const cc = r.cross_check || {};
+    out.push(el("details", { class: "bill subtle" }, el("summary", {}, chevron(), el("span", { text: "Cross-check with a simulator (optional)" })),
+      el("p", { class: "phase-note", text: cc.reason || "No simulator profile for this model and GPU." }),
+      cc.available && byStage.simulated && byStage.simulated.can_start ? el("button", { class: "button small", type: "button",
+        onclick: async () => { try { await startStage(byStage.simulated, { mode: "single" }); } catch (err) { toast(err.message); } } }, "Run the cross-check") : null));
+    if (r.notes && r.notes.length) out.push(el("ul", { class: "plain notes" }, r.notes.map((n) => el("li", { text: n }))));
+    return out;
+  }
   // Stage 6: runs Vidur (github.com/microsoft/vidur, MIT) on the locked model/GPU, on a trace sampled from this
   // workload's own measured request sizes. Refuses honestly when Vidur has no real profile for the exact model and
   // GPU rather than approximate one; never invents a number.
@@ -2739,6 +2909,10 @@
       `Compare top ${n}`);
     const compareBtns = el("div", { class: "rt-controls" }, compareBtn(3), compareBtn(10),
       el("span", { class: "phase-note", text: "Each new (model, GPU) pair costs real CPU minutes the first time; more candidates on the same GPU (different precision/TP) stay cheap." }));
+    if (d.result && d.result.mode === "deploy") {
+      pendingConfig.simulated = null; pendingConfig.simulatedFor = null;
+      return [running, staleBanner(d.freshness), ...deployView(d, byStage), pipelineLog(job)];
+    }
     if (!d.result) {
       pendingConfig.simulated = null; pendingConfig.simulatedFor = null;
       const head = el("p", { class: "callout warn", text: d.reason || "Run Registered first: Simulated picks it up." });

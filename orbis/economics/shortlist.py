@@ -213,12 +213,9 @@ def build(w: Workload, frontier_model: str | None, price: ReconciledPrice | None
                      f"({', '.join(usage.needs)})")
     models = [m for m in models if usage_rules.allows_model(usage, m) is not False]
     class_models = [m.id for m in models]  # managed endpoints: any model of the class
-    # self-hosted: the leading few, each one allocated across every provider -- plus any model a real serving
-    # simulator (Vidur or LLMServingSim) can honestly exercise (orbis.catalog.open_models.candidates_for always
-    # offers one when it fits), never capped out: Stage 6 needs it on the shortlist to be lockable at all, whatever
-    # else ranks ahead of it.
-    ranked = [m for m in models if not (m.vidur_profile or m.llmservingsim_profile)]
-    models = ranked[:MODELS_PER_CLASS] + [m for m in models if m.vidur_profile or m.llmservingsim_profile]
+    # self-hosted: the leading few, each one allocated across every provider. A model is here on its quality and
+    # cost alone: whether a simulator has a profile for it never earns it a place a customer would see.
+    models = models[:MODELS_PER_CLASS]
     pool: list[Candidate] = []
 
     by_route = len(w.routes) > 1 and route_prices is not None and len(route_prices) == len(w.routes)
@@ -420,14 +417,6 @@ def _narrow(pool: list[Candidate]) -> list[Candidate]:
     self_hosted = [c for c in pool if c.kind == "self_host"]
     take(next((c for c in pool if c.kind == "managed_endpoint"), None))
     take(self_hosted[0] if self_hosted else None)
-    # A diagnostic model (Vidur or LLMServingSim can really simulate it) must survive here even when the same
-    # model id also has a cheaper managed-endpoint offering elsewhere in the pool -- otherwise the "for model in
-    # pool" dedup below keeps only that cheaper managed-endpoint row, and Stage 6 again has nothing self-hosted to
-    # lock for it, defeating the whole point of the carve-out (orbis.catalog.open_models.candidates_for).
-    diagnostic_models = {c.model for c in self_hosted
-                        if (m := MODELS.get(c.model)) and (m.vidur_profile or m.llmservingsim_profile)}
-    for model in diagnostic_models:
-        take(next(c for c in self_hosted if c.model == model))
     for cloud in ("AWS", "Azure", "Google Cloud"):  # the best option in each hyperscaler, whatever it costs:
         take(next((c for c in pool if c.cloud == cloud), None))  # many buyers start from the cloud they're in
     for model in dict.fromkeys(c.model for c in pool):  # each candidate model's cheapest option: the quality/cost

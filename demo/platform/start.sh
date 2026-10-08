@@ -11,9 +11,9 @@ set -e
 NAME="${1:-chatbot}"
 HERE="$(cd "$(dirname "$0")" && pwd)"; R="$(cd "$HERE/../.." && pwd)"; cd "$R"
 case "$NAME" in
-  chatbot) PORT=8008; SERVICE=chatbot; REPO="$R/tests/fixtures/detect/py-openai-chatbot/repo"
+  chatbot) PORT=8008; SERVICE=chatbot; LOCK=any; REPO="$R/tests/fixtures/detect/py-openai-chatbot/repo"
            EVIDENCE="--evidence egress_logs=$HERE/chatbot/egress.jsonl --evidence cost_allocation=$HERE/chatbot/allocation.json" ;;
-  agent)   PORT=8009; SERVICE=support-agent; REPO="$HERE/agent/repo"; EVIDENCE="" ;;
+  agent)   PORT=8009; SERVICE=support-agent; LOCK=self_host; REPO="$HERE/agent/repo"; EVIDENCE="" ;;
   *) echo "usage: $0 chatbot|agent"; exit 2 ;;
 esac
 IN="$HERE/$NAME"; D="$R/orbis-data/demo-$NAME"; mkdir -p "$D"
@@ -43,8 +43,8 @@ i=0; until curl -sf -o /dev/null "$B/api/me"; do
   [ $i -gt 120 ] && { echo "server didn't start; see $D/serve.log"; exit 1; }; sleep 1; done
 P=$(curl -s "$B/api/projects" | python -c "import sys,json;print(json.load(sys.stdin)['projects'][0]['id'])")
 status() { curl -s "$B/api/projects/$P" | python -c "import sys,json;print({s['stage']:s['status'] for s in json.load(sys.stdin)['rail']}['$1'])"; }
-if [ "$(status locked)" != "complete" ]; then
-  echo "first run: loading live prices and running stages 2-4 ..."
+if [ "$(status simulated)" != "complete" ]; then
+  echo "first run: loading live prices and running stages 2-6 ..."
   python -m orbis.platform.pricing refresh > /dev/null
   echo "  prices loaded"
   curl -s -X PUT "$B/api/projects/$P/evidence/usage_export?name=usage.csv" --data-binary @"$IN/usage.csv" > /dev/null
@@ -59,7 +59,20 @@ if [ "$(status locked)" != "complete" ]; then
     echo "  $1: $(status "$1")"
   }
   run profiled; run roi_assessed; run shortlisted
-  C=$(curl -s "$B/api/projects/$P/shortlist" | python -c "import sys,json;g=json.load(sys.stdin)['shortlist']['groups'][0];print(next(c['id'] for c in g['candidates'] if c['kind']!='frontier_api'))")
+  # chatbot: the first option of the first workload. agent: a self-hosted option on the biggest API bill, on one kind of
+  # GPU, bought or reserved first: where measuring and sizing decide the most money (Phases 5-6). A hosted endpoint
+  # may still be cheaper; Phase 4 shows that.
+  C=$(curl -s "$B/api/projects/$P/shortlist" | LOCK=$LOCK python -c "
+import json, os, sys
+groups = json.load(sys.stdin)['shortlist']['groups']
+api = {g['workload']: g['candidates'][0]['cost_usd_per_month']['total']['p50'] for g in groups}
+cands = [c | {'w': g['workload']} for g in groups for c in g['candidates'] if c['kind'] != 'frontier_api']
+if os.environ['LOCK'] == 'self_host':
+    rank = lambda c: (c['kind'] != 'self_host', -api[c['w']], len(c['hardware']) != 1,
+                      c['acquisition'] not in ('buy', 'reserved_1y', 'reserved_3y'), c['cost_usd_per_month']['total']['p50'])
+    cands = sorted(cands, key=rank)
+print(cands[0]['id'])")
   run locked "{\"params\":{\"candidate_id\":\"$C\"}}"
+  run registered; run simulated
 fi
 echo "Orbis ($NAME) is up: $B   phases: $B/#view=phases   stop: pkill -f orbis.serve"

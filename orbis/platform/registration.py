@@ -54,10 +54,10 @@ from orbis.catalog.open_models import MODELS
 from orbis.catalog.types import Acquisition, SnapshotKind
 from orbis.economics import constraints as limits
 from orbis.economics import throughput
-from orbis.economics.workload import HOURS_PER_MONTH
+from orbis.economics.workload import HOURS_PER_MONTH, scaled
 from orbis.platform import constraints as panel
-from orbis.platform import measurement, pricing, roi, shortlist, stages
-from orbis.platform.models import DecisionLock, Project, Stage, StageRun
+from orbis.platform import evidence, measurement, pricing, roi, shortlist, stages
+from orbis.platform.models import DecisionLock, EvidenceKind, Project, Stage, StageRun
 from orbis.platform.objectstore import ObjectStore, run_key
 from orbis.platform.provenance import Method, Tier, Value
 from orbis.platform.settings import Settings
@@ -531,6 +531,121 @@ def build_plan(decision: dict, group: dict, assumptions: dict, lock: dict, now: 
     return plan
 
 
+# --- the measurement: what it is worth, what to run, and what came back -------------------
+
+MAX_TESTS = 3  # settings measured in one registration run: the pick, and the nearest alternatives to it
+
+
+def _tests(found: list, model_hf_id: str = "") -> list:
+    """The settings worth measuring: the deployment Stage 6 would pick today, the cheapest one at the other
+    precision, and the pick's own GPUs and precision at a different batch limit."""
+    if not found:
+        return []
+    best = found[0].setting
+    picks = [best]
+    from orbis.economics.launch import NATIVE_QUANTIZATION
+    other_precision = None if model_hf_id in NATIVE_QUANTIZATION else next(  # published quantized: one launch either way
+        (o.setting for o in found if o.setting.precision != best.precision), None)
+    other_batch = next((o.setting for o in found if (o.setting.tp, o.setting.precision) == (best.tp, best.precision)
+                        and o.setting.max_num_seqs != best.max_num_seqs), None)
+    for s in (other_precision, other_batch):
+        if s is not None and all(s.key != p.key for p in picks):
+            picks.append(s)
+    return picks[:MAX_TESTS]
+
+
+def _test_rate(inp: Any, session: Session, store: ObjectStore) -> tuple[float | None, str]:
+    """The price per GPU-hour of the benchmark: the locked rent, or for bought hardware the cheapest on-demand rent
+    of the same GPU in the locked snapshots (nobody buys a server to benchmark it)."""
+    if inp.offer.usd_per_gpu_hour is not None and inp.offer.acquisition is not Acquisition.BUY:
+        return inp.offer.usd_per_gpu_hour, f"the locked {inp.offer.provider} price"
+    offers = pricing.load(session, store, inp.record.get("price_snapshot_ids") or [], SnapshotKind.GPU_OFFERS)
+    rents = [o for o in offers if o.gpu == inp.offer.gpu and o.acquisition is Acquisition.ON_DEMAND
+             and o.usd_per_gpu_hour]
+    if not rents:
+        return None, "no on-demand rent for this GPU in the locked snapshots"
+    cheapest = min(rents, key=lambda o: o.usd_per_gpu_hour)
+    return cheapest.usd_per_gpu_hour, f"renting one on demand from {cheapest.provider} for the test"
+
+
+def measurement_block(session: Session, store: ObjectStore, project: Project,
+                      run: StageRun | None = None) -> dict[str, Any]:
+    """Stage 5's answer for a self-hosted lock: what measuring is worth, the plan and its quote, the commands that
+    run it on the locked GPU, and -- once results are uploaded -- what was measured and the calibration Stage 6
+    sizes with."""
+    from orbis.economics import deploy, launch
+    from orbis.platform import sizing
+    try:
+        inp = sizing.inputs(session, store, project, run=run)
+    except sizing.NotSizable as e:
+        return {"available": False, "reason": str(e)}
+    a, req, w = inp.assumptions, inp.requirements, inp.workload
+    wg = scaled(w, req.growth) if req.growth != 1.0 else w
+    found, why_not = deploy.options(inp.model, inp.offer, wg, a, req, sigma=inp.sigma)
+    base = {"available": True, "requirements": req.to_dict(), "requirement_sources": inp.requirement_sources,
+            "notes": inp.notes, "shape_measured": inp.shape_measured,
+            "hardware": {"gpu": inp.offer.gpu, "provider": inp.offer.provider, "instance_type": inp.offer.instance_type,
+                         "acquisition": inp.offer.acquisition.value, "gpus_per_instance": inp.offer.gpus_per_instance}}
+    if not found:
+        return base | {"refused": True, "reason": "; ".join(why_not) or "no setting on this GPU meets the requirements",
+                       "fixes": ["relax the latency targets in the constraints panel", "allow fp8 precision",
+                                 "go back to Stage 4 and lock a bigger GPU"]}
+    tests = _tests(found, inp.model.hf_id)
+    speed = a.throughput_efficiency.mode
+    rate, rate_basis = _test_rate(inp, session, store)
+    test_rows = [{"key": t.key, "label": t.label, "tp": t.tp, "precision": t.precision,
+                  "max_num_seqs": t.max_num_seqs,
+                  "flags": launch.vllm_flags(inp.model, tp=t.tp, precision=t.precision, max_num_seqs=t.max_num_seqs,
+                                             gpu=inp.offer.gpu, w=w, usage_tags=inp.usage_tags,
+                                             cached_share=inp.cached_share),
+                  "capacity_rps": t.estimate.requests_per_s * speed,
+                  "predicted": {"ttft_ms": round(t.estimate.ttft_ms, 1), "tpot_ms": round(t.estimate.tpot_ms, 2),
+                                "requests_per_s": round(t.estimate.requests_per_s * speed, 3)}} for t in tests]
+    kit = launch.bench_kit(inp.model, test_rows, w, gpu=inp.offer.gpu, usd_per_gpu_hour=rate,
+                           sample_basis=("your measured request sizes" if inp.shape_measured else
+                                         "request sizes estimated from your usage export (add gateway logs for "
+                                         "your real distribution)"))
+    value = deploy.value_of_measuring(inp.model, inp.offer, wg, a, req, found[0], sigma=inp.sigma)
+    saving = value["saving_usd_per_month"]
+    quote = kit["quote_usd"]
+    value["payback_days"] = round(quote / (saving / 30.0), 1) if quote and saving > 0 else None
+    advice = deploy.measure_advice(found[0], value, quote, a, req, inp.offer.acquisition)
+    out = base | {"refused": False, "tests": [{k: v for k, v in t.items() if k != "flags"} for t in test_rows],
+                  "kit": kit, "test_rate_usd_per_gpu_hour": rate, "test_rate_basis": rate_basis,
+                  "value_of_measuring": value, "advice": advice, "measured": False, "tier": Tier.T0_PRIOR.value}
+    points, problems, files = sizing.measurements(session, store, project, run)
+    out["uploads"] = {"files": files, "problems": problems}
+    if not points:
+        return out
+    by_setting: dict[str, list] = {}
+    for p in points:
+        by_setting.setdefault(p["setting"], []).append(p)
+    settings_by_key = {o.setting.key: o.setting for o in found} | {t.key: t for t in tests}
+    calibrations, levels = [], []
+    for key, pts in by_setting.items():
+        setting = settings_by_key.get(key)
+        if setting is None:
+            problems.append(f"results for {key}, which isn't a setting of this lock: re-run the current kit")
+            continue
+        cal = deploy.calibrate(pts, setting, req)
+        calibrations.append(cal | {"label": setting.label})
+        for pt in sorted(pts, key=lambda x: x.get("rate") or 0):
+            levels.append(pt | {"label": setting.label, "predicted_ttft_ms": round(setting.estimate.ttft_ms, 1),
+                                "predicted_tpot_ms": round(setting.estimate.tpot_ms, 2),
+                                "meets": (pt["ttft_p95_ms"] <= req.ttft_ms and pt["tpot_p95_ms"] <= req.tpot_ms)})
+    usable = [c for c in calibrations if c.get("efficiency")]
+    chosen = next((c for c in usable if c["setting"] == tests[0].key), usable[0] if usable else None)
+    out |= {"levels": levels, "calibrations": calibrations, "calibration": chosen}
+    if chosen:
+        out |= {"measured": True, "tier": Tier.T1_PROFILED.value}
+    elif calibrations:
+        out["refused"] = True
+        out["reason"] = ("measured, and no load level kept up within both latency targets: the locked GPU can't "
+                         "meet the requirements at these settings")
+        out["fixes"] = ["relax the latency targets", "allow fp8 precision", "go back to Stage 4 for a bigger GPU"]
+    return out
+
+
 # --- reading the lock ---------------------------------------------------------------------
 
 def _locked(session: Session, store: ObjectStore, project: Project) -> tuple[dict, dict, dict, dict, datetime]:
@@ -568,6 +683,12 @@ def plan_for(session: Session, store: ObjectStore, project: Project, config: dic
         plan["suggested_config"], plan["suggestion_refusal"] = suggest(
             decision, group.get("traffic") or {}, assumptions, c.offers(offers), c)
     plan["constraints"] = evaluate_plan(plan, c, set_by)
+    if plan["path"] == "hardware" and not config:
+        plan["measurement"] = measurement_block(session, store, project, run)
+        m = plan["measurement"]
+        if m.get("measured"):
+            plan |= {"status": "measured", "measured": True, "tier": m["tier"], "mode": "measured",
+                     "measurement_source": ", ".join(f["name"] for f in m["uploads"]["files"])}
     return roi.clean(plan)
 
 
@@ -622,7 +743,10 @@ def _prepare(session: Session, project: Project, commit_sha: str | None,
                                        "guessed workload measures the guess (3.5)")
         if mode == "replay" and not params.get("replay_fixture"):
             raise stages.StageNotReady("replay mode needs params.replay_fixture: a recorded measurement file")
-    return commit_sha, panel.pin(session, project, list(run.snapshot_ids))
+    pinned = panel.pin(session, project, list(run.snapshot_ids))
+    have = set(pinned)
+    return commit_sha, pinned + [i for i in evidence.pin(session, project.id, [EvidenceKind.REGISTRATION_RESULTS])
+                                 if i not in have]
 
 
 REPLAY_FIXTURES_DIR = (Path(__file__).resolve().parents[2] / "tests" / "fixtures" / "registration").resolve()
@@ -698,6 +822,19 @@ def _register(ctx: stages.StageContext) -> stages.StageResult:
     if mode == "replay":
         headline["registration_measured"] = Value(1.0, "bool", "orbis.platform.registration: replay fixture", now,
                                                    method, tier)
+    m = plan.get("measurement") or {}
+    value = m.get("value_of_measuring") or {}
+    if value.get("saving_usd_per_month") is not None and not m.get("measured"):
+        headline["value_of_measuring_usd_per_month"] = Value(
+            value["saving_usd_per_month"], "USD/month", "orbis.economics.deploy.value_of_measuring", now,
+            Method.ESTIMATED, Tier.T0_PRIOR)
+    cal = m.get("calibration") or {}
+    if cal.get("capacity_rps"):
+        headline["measured_capacity_rps_per_replica"] = Value(
+            cal["capacity_rps"], "requests/s", "customer benchmark (registration_results)", now, Method.MEASURED,
+            Tier.T1_PROFILED)
+        ctx.job.event(f"measured: {cal['capacity_rps']} requests/s per replica within the requirements "
+                      f"({cal['efficiency']}x the estimate)")
     return stages.StageResult(artifacts=[key], headline=headline)
 
 

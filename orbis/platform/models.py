@@ -367,6 +367,8 @@ class EvidenceKind(StrEnum):
     # Canary (Canaried): what the customer measured while running the recommended configuration
     CANARY_REQUESTS = "canary_requests"            # JSONL: one row per request, arm = canary | holdout
     CANARY_BILL = "canary_bill"                    # JSON: the real infrastructure bill (FOCUS EffectiveCost) per period
+    # Registration (Registered): the customer's benchmark of the locked model on the locked GPU
+    REGISTRATION_RESULTS = "registration_results"  # `vllm bench serve` result files, from the Phase 5 kit
 
 
 class Evidence(Base):
