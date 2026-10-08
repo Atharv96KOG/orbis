@@ -33,6 +33,7 @@ system commits them at the end, not as they happen) -- the UI shows "running" me
 # No `from __future__ import annotations` here: FastAPI resolves the app's dependency aliases (DB, CurrentUser) in
 # register_routes from live annotations.
 import csv
+import hashlib
 import json
 import math
 import re
@@ -167,7 +168,7 @@ def _network_device_for(vidur_dir: str, device: str, tp: int) -> str | None:
 
 def run_vidur(vidur_dir: str, vidur_python: str, *, model: str, device: str, tp: int, replicas: int,
               trace_file: Path, qps: float, max_tokens: int, out_dir: Path,
-              on_event=lambda msg: None) -> subprocess.CompletedProcess:
+              on_event=lambda msg: None, num_requests: int = NUM_REQUESTS) -> subprocess.CompletedProcess:
     network_flags = []
     if tp > 1:
         network_device = _network_device_for(vidur_dir, device, tp)
@@ -184,7 +185,7 @@ def run_vidur(vidur_dir: str, vidur_python: str, *, model: str, device: str, tp:
             "--cluster_config_num_replicas", str(max(replicas, 1)),
             "--replica_config_tensor_parallel_size", str(max(tp, 1)), "--replica_config_num_pipeline_stages", "1",
             "--request_generator_config_type", "synthetic",
-            "--synthetic_request_generator_config_num_requests", str(NUM_REQUESTS),
+            "--synthetic_request_generator_config_num_requests", str(num_requests),
             "--length_generator_config_type", "trace",
             "--trace_request_length_generator_config_trace_file", str(trace_file),
             "--trace_request_length_generator_config_max_tokens", str(max_tokens),
@@ -346,21 +347,28 @@ CAVEAT = ("A discrete-event simulation calibrated on Vidur's own real-GPU kernel
 SOURCE = "Microsoft Vidur (MIT), github.com/microsoft/vidur, MLSys'24"
 
 
+def stable_seed(key: str) -> int:
+    """A seed from a string that is the same in every process: Python's hash() is randomized per run, which made two
+    runs of the same configuration replay different traces."""
+    return int.from_bytes(hashlib.sha256(key.encode()).digest()[:4], "big")
+
+
 def _run_one(vidur_dir: str, vidur_python: str, *, vidur_model: str, vidur_device: str, tp: int, replicas: int,
-            traffic: dict, slo: dict | None, seed_key: str, ctx_event) -> dict[str, Any]:
+            traffic: dict, slo: dict | None, seed_key: str, ctx_event,
+            num_requests: int = NUM_REQUESTS) -> dict[str, Any]:
     """One real Vidur run for one (model, GPU, TP, replicas): {"ok": True, **fields} or {"ok": False, "reason"}."""
     max_tokens = int(((traffic.get("input_tokens") or {}).get("p95") or 4096)
                      + ((traffic.get("output_tokens") or {}).get("p95") or 1024))
     with tempfile.TemporaryDirectory(prefix="orbis-vidur-") as tmp:
         tmp = Path(tmp)
         trace_file = tmp / "trace.csv"
-        write_trace(trace_file, traffic, seed=abs(hash(seed_key)) % (2**32))
+        write_trace(trace_file, traffic, n=num_requests, seed=stable_seed(seed_key))
         out_dir = tmp / "out"
         out_dir.mkdir()
         ctx_event(f"starting Vidur: {vidur_model} on {vidur_device}, TP{tp}, {replicas} replica(s)")
         proc = run_vidur(vidur_dir, vidur_python, model=vidur_model, device=vidur_device, tp=tp, replicas=replicas,
                          trace_file=trace_file, qps=traffic["mean_rps"], max_tokens=max_tokens, out_dir=out_dir,
-                         on_event=ctx_event)
+                         on_event=ctx_event, num_requests=num_requests)
         if proc.returncode != 0:
             tail = "\n".join(proc.stdout.splitlines()[-20:])
             return {"ok": False, "reason": f"Vidur exited with an error (code {proc.returncode}): {tail}"}
@@ -373,7 +381,7 @@ def _run_one(vidur_dir: str, vidur_python: str, *, vidur_model: str, vidur_devic
     return {"ok": True, "vidur_model": vidur_model, "vidur_device": vidur_device, "tensor_parallel": tp,
            "replicas": replicas, "results": results, "slo": _against_slo(results, slo),
            "capacity_note": _capacity_note(results),
-           "trace_basis": f"{NUM_REQUESTS} requests sampled from this workload's measured size distribution",
+           "trace_basis": f"{num_requests} requests sampled from this workload's measured size distribution",
            "source": SOURCE, "caveat": CAVEAT}
 
 
