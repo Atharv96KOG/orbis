@@ -34,7 +34,9 @@ with tier_reasons saying what's missing.
 """
 from __future__ import annotations
 
+import hashlib
 import math
+import random
 import re
 from collections import defaultdict
 from collections.abc import Iterable, Sequence
@@ -55,6 +57,19 @@ from orbis.traffic.types import RouteFingerprint
 MONTH_DAYS = 30.0
 MONTH_S = MONTH_DAYS * 86400
 MIN_LOG_SPAN_S = 3600  # per-request logs shorter than this measure shape, never a monthly volume
+SAMPLE_SIZE = 10000  # a route's request sample (3.2 of the Stage 5/6 brief): up to this many real requests,
+                     # kept so Stage 5/6 can replay the real input/output relation and arrival pattern instead
+                     # of independent fitted distributions.
+
+
+def _request_sample(rows: Sequence[RequestRecord], route_key: tuple) -> list[RequestRecord]:
+    """Up to SAMPLE_SIZE real requests for this route, chosen uniformly at random (every request in `rows` is
+    already in memory, so a plain uniform sample is exact -- no need for a streaming reservoir algorithm). The
+    seed is derived from the route's own identity, so re-fingerprinting the same traffic picks the same sample."""
+    if len(rows) <= SAMPLE_SIZE:
+        return list(rows)
+    seed = int(hashlib.sha256(repr(route_key).encode()).hexdigest()[:8], 16)
+    return random.Random(seed).sample(list(rows), SAMPLE_SIZE)
 
 # Peak/mean when nothing measured it: Orbis's default priors per archetype, an editable assumption (diurnal
 # interactive traffic runs a few times its mean at peak; sharply bursty API/batch traffic more). Always T0.
@@ -226,6 +241,7 @@ def fuse(*, requests: Sequence[RequestRecord] = (), gateway_sources: set[str] | 
             usage[(b.provider, b.model)].append(b)
 
     routes: list[RouteFingerprint] = []
+    route_samples: list[list[RequestRecord]] = []
     for pair in sorted(set(chosen) | set(usage) | set(costs)):
         records = chosen.get(pair, [])
         by_service: dict[str | None, list[RequestRecord]] = defaultdict(list)
@@ -240,8 +256,10 @@ def fuse(*, requests: Sequence[RequestRecord] = (), gateway_sources: set[str] | 
             share = len(rows) / total_records if total_records else 1.0
             routes.append(_route(pair, service, rows, share, len(by_service) > 1, volume, spend, retrieved_at, now,
                                  window_s))
+            route_samples.append(_request_sample(rows, (*pair, service)))
 
     routes, unmatched = _match(routes, detections, now)
+    route_samples += [[] for _ in range(len(routes) - len(route_samples))]  # routes _match() added have no traffic
     unattributed = None
     if unattributed_cost:
         rows, dropped = _one_per_time(unattributed_cost)
@@ -249,7 +267,8 @@ def fuse(*, requests: Sequence[RequestRecord] = (), gateway_sources: set[str] | 
         total = sum(b.cost_usd or 0 for b in rows)
         unattributed = {"spend_usd_per_month": total / max(v.days, 1e-9) * MONTH_DAYS, "observed_days": v.days,
                         "sources": v.source}
-    return {"routes": routes, "unmatched": unmatched, "unattributed_spend": unattributed}
+    return {"routes": routes, "route_samples": route_samples, "unmatched": unmatched,
+           "unattributed_spend": unattributed}
 
 
 def _when(retrieved_at: dict[str, datetime], sources: Iterable[str], now: datetime) -> datetime:

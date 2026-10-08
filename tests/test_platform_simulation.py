@@ -43,17 +43,17 @@ def test_a_managed_endpoint_has_nothing_to_simulate():
                    "reason": "a managed endpoint has no hardware to simulate; Stage 5's probe is its measurement"}
 
 
-def test_without_vidur_configured_it_says_so(monkeypatch):
+def test_without_vidur_configured_it_says_so(monkeypatch, eligible_model):
     monkeypatch.setitem(simulation._config, "vidur_dir", None)
     out = simulation.check(hardware_decision(), GROUP)
     assert out["available"] is False and "ORBIS_VIDUR_DIR" in out["reason"]
 
 
-def test_a_model_with_no_vidur_profile_is_refused_not_guessed(monkeypatch):
+def test_a_model_with_no_profile_in_either_engine_is_refused_not_guessed(monkeypatch):
     monkeypatch.setitem(simulation._config, "vidur_dir", "/fake")
     monkeypatch.setitem(simulation._config, "vidur_python", "/fake/python")
-    out = simulation.check(hardware_decision(model="llama-3.1-8b"), GROUP)  # real catalog id, no vidur_profile
-    assert out["available"] is False and "no real profile" in out["reason"]
+    out = simulation.check(hardware_decision(model="llama-3.1-8b"), GROUP)  # real catalog id, no profile at all
+    assert out["available"] is False and "Neither simulator has a real profile" in out["reason"]
 
 
 def test_a_moe_model_is_refused_and_says_why(monkeypatch):
@@ -285,7 +285,7 @@ def test_compare_refuses_the_same_things_simulate_does(monkeypatch):
     monkeypatch.setitem(simulation._config, "vidur_dir", "/fake")
     monkeypatch.setitem(simulation._config, "vidur_python", "/fake/python")
     out = simulation.compare(hardware_decision(model="llama-3.1-8b"), GROUP, ASSUMPTIONS, [], NOW)
-    assert out["available"] is False and "no real profile" in out["reason"]
+    assert out["available"] is False and "Neither simulator has a real profile" in out["reason"]
     out2 = simulation.compare(hardware_decision(kind="managed_endpoint"), GROUP, ASSUMPTIONS, [], NOW)
     assert out2["available"] is False and "managed endpoint" in out2["reason"]
 
@@ -323,7 +323,7 @@ def test_compare_with_no_vidur_ready_fit_says_so(monkeypatch):
     monkeypatch.setitem(MODELS, "llama-3.1-8b",
                         replace(MODELS["llama-3.1-8b"], vidur_profile={"id": "x", "devices": ("a100",)}))
     out = simulation.compare(hardware_decision(model="llama-3.1-8b"), GROUP, ASSUMPTIONS, [], NOW)  # no offers priced
-    assert out["available"] is False and "no priced, Vidur-ready GPU" in out["reason"]
+    assert out["available"] is False and "no priced, simulator-ready GPU" in out["reason"]
 
 
 def test_single_run_compares_itself_to_stage_5s_own_suggestion(tmp_path, stub_vidur, eligible_model, monkeypatch):
@@ -345,3 +345,79 @@ def test_single_run_compares_itself_to_stage_5s_own_suggestion(tmp_path, stub_vi
     assert different["compared_to"]["is_suggested"] is False and "A100-40GB" in different["compared_to"]["note"]
 
     assert simulation.simulate(hardware_decision(gpu="A100-80GB"), GROUP, NOW)["compared_to"] is None
+
+
+# --- dispatching to LLMServingSim for a model Vidur can't simulate (MoE) -------------------
+
+@pytest.fixture
+def moe_model_for_llmservingsim(monkeypatch):
+    """A real catalog MoE model given a (fake, for the test) LLMServingSim profile -- no vidur_profile at all, so
+    check()/simulate() must route to the other engine, not refuse it as "no real profile anywhere"."""
+    monkeypatch.setitem(MODELS, "gpt-oss-20b",
+                        replace(MODELS["gpt-oss-20b"],
+                               llmservingsim_profile={"id": "openai/gpt-oss-20b", "gpu": "RTXPRO6000",
+                                                      "precision": "bf16"}))
+    return MODELS["gpt-oss-20b"]
+
+
+def test_check_dispatches_a_moe_model_to_llmservingsim_not_vidur(monkeypatch, moe_model_for_llmservingsim):
+    monkeypatch.setitem(simulation._config, "vidur_dir", "/fake")
+    monkeypatch.setitem(simulation._config, "vidur_python", "/fake/python")
+    monkeypatch.setitem(simulation.llmservingsim._config, "dir", None)
+    out = simulation.check(hardware_decision(model="gpt-oss-20b", gpu="RTXPro6000-96GB"), GROUP)
+    assert out["available"] is False and "LLMServingSim isn't set up" in out["reason"]
+
+    monkeypatch.setitem(simulation.llmservingsim._config, "dir", "/fake/llss")
+    out = simulation.check(hardware_decision(model="gpt-oss-20b", gpu="RTXPro6000-96GB"), GROUP)
+    assert out["available"] is True and out["engine"] == "llmservingsim"
+    assert out["vidur_model"] == "openai/gpt-oss-20b" and out["vidur_device"] == "RTXPRO6000"
+
+
+def test_simulate_end_to_end_dispatches_to_the_stubbed_llmservingsim_engine(monkeypatch, moe_model_for_llmservingsim,
+                                                                            tmp_path):
+    monkeypatch.setitem(simulation._config, "vidur_dir", None)  # Vidur unset: must not matter for this model
+    monkeypatch.setitem(simulation.llmservingsim._config, "dir", str(tmp_path))
+    monkeypatch.setitem(simulation.llmservingsim._config, "container", "servingsim")
+
+    def fake_run(args, cwd, capture_output, text, timeout, check=False):
+        out_rel = args[args.index("--output") + 1]
+        (Path(cwd) / out_rel).write_text(
+            "instance id,request id,model,input,output,arrival,end_time,latency,queuing_delay,TTFT,TPOT,ITL\n"
+            "0,0,m,10,70,0,780213054,780213054,0,53360000,17890000,\"[]\"\n")
+        return type("P", (), {"returncode": 0, "stdout": "Request throughput (req/s): 1.0\n"
+                                                        "Average generation throughput (tok/s): 200.0\n"
+                                                        "Total token throughput (tok/s): 270.0\n", "stderr": ""})()
+    monkeypatch.setattr(simulation.llmservingsim.subprocess, "run", fake_run)
+    events = []
+    out = simulation.simulate(hardware_decision(model="gpt-oss-20b", gpu="RTXPro6000-96GB"), GROUP, NOW,
+                              ctx_event=events.append)
+    assert out["available"] is True and out["engine"] == "llmservingsim"
+    assert out["results"]["requests"] == 1
+    assert out["source"].startswith("LLMServingSim 2.0")
+    assert any("starting LLMServingSim" in e for e in events)
+
+
+def test_compare_dispatches_a_moe_candidate_to_llmservingsim(monkeypatch, moe_model_for_llmservingsim, tmp_path):
+    """compare() picks the engine per candidate from rank_configs' own llmservingsim_ready flag -- a model with
+    only an LLMServingSim profile gets every candidate run through it, never refused as "Vidur isn't set up"."""
+    monkeypatch.setitem(simulation._config, "vidur_dir", None)
+    monkeypatch.setitem(simulation._config, "vidur_python", None)
+    monkeypatch.setitem(simulation.llmservingsim._config, "dir", str(tmp_path))
+    monkeypatch.setitem(simulation.llmservingsim._config, "container", "servingsim")
+
+    def fake_run(args, cwd, capture_output, text, timeout, check=False):
+        out_rel = args[args.index("--output") + 1]
+        (Path(cwd) / out_rel).write_text(
+            "instance id,request id,model,input,output,arrival,end_time,latency,queuing_delay,TTFT,TPOT,ITL\n"
+            "0,0,m,10,70,0,780213054,780213054,0,53360000,17890000,\"[]\"\n")
+        return type("P", (), {"returncode": 0, "stdout": "Request throughput (req/s): 1.0\n"
+                                                        "Average generation throughput (tok/s): 200.0\n"
+                                                        "Total token throughput (tok/s): 270.0\n", "stderr": ""})()
+    monkeypatch.setattr(simulation.llmservingsim.subprocess, "run", fake_run)
+    offers = [offer("RTXPro6000-96GB", 2.0)]
+    out = simulation.compare(hardware_decision(model="gpt-oss-20b", gpu="RTXPro6000-96GB"), GROUP, ASSUMPTIONS,
+                             offers, NOW, limit=3)
+    assert out["available"] is True and out["engines"] == ["llmservingsim"]
+    assert out["source"].startswith("LLMServingSim 2.0")
+    assert all(c["engine"] == "llmservingsim" for c in out["candidates"])
+    assert all(c["available"] for c in out["candidates"])

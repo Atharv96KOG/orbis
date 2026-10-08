@@ -40,6 +40,9 @@ class GpuSpec:
     vidur_device: str | None = None  # Vidur's device key for this SKU family (github.com/microsoft/vidur), if it
                                      # profiles one at all: "only the SKU matters, not the network configuration"
                                      # per its own docs, so every VRAM variant of a family shares one key.
+    llmservingsim_device: str | None = None  # LLMServingSim 2.0's hardware key (github.com/casys-kaist/
+                                     # LLMServingSim) for this SKU, if it profiles one -- its "hardware" field in
+                                     # a cluster config, e.g. "RTXPRO6000".
 
 
 # What Vidur's own device catalog (vidur.config.device_sku_config) assumes each device key has, in VRAM -- fixed
@@ -62,7 +65,7 @@ SPECS: dict[str, GpuSpec] = {s.id: s for s in [
     GpuSpec("RTX6000Ada-48GB", "nvidia", 48, 960, 182, 364, 364, "pcie", 8, 0.30, 1.0,
             "NVIDIA RTX 6000 Ada datasheet"),
     GpuSpec("RTXPro6000-96GB", "nvidia", 96, 1792, 250, 500, 500, "pcie", 8, 0.60, 1.0,
-            "NVIDIA RTX PRO 6000 Blackwell datasheet"),
+            "NVIDIA RTX PRO 6000 Blackwell datasheet", llmservingsim_device="RTXPRO6000"),
     GpuSpec("A100-40GB", "nvidia", 40, 1555, 312, None, 624, "nvlink", 8, 0.40, 1.0, "NVIDIA A100 datasheet",
             vidur_device="a100"),
     GpuSpec("A100-80GB", "nvidia", 80, 2039, 312, None, 624, "nvlink", 8, 0.40, 1.0, "NVIDIA A100 datasheet",

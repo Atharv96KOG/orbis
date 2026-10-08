@@ -6,7 +6,8 @@ from orbis.catalog.types import Acquisition, GpuOffer, VendorKind
 from orbis.platform import registration
 
 NOW = datetime(2026, 10, 6, tzinfo=UTC)
-LOCK = {"locked_at": "2026-10-06T00:00:00+00:00", "shortlist_run_id": "r", "price_snapshot_ids": ["price:1"]}
+LOCK = {"locked_at": "2026-10-06T00:00:00+00:00", "shortlist_run_id": "r", "price_snapshot_ids": ["price:1"],
+       "requirements": {"peak_rps": 8.0, "growth": 1.0, "ttft_ms": 2000.0, "tpot_ms": 60.0, "min_replicas": 2}}
 ASSUMPTIONS = {"slo_ttft_ms": 2000.0, "slo_tpot_ms": 60.0, "headroom": {"mode": 1.25}}
 HOURLY = [2.0] * 12 + [4.0] * 11 + [8.0]
 GROUP = {"workload": "w", "frontier_model": "gpt-4.1",
@@ -48,15 +49,23 @@ def test_replicas_come_from_the_peak_rate_and_headroom_unless_the_shortlist_size
     assert sized["hardware"][0]["peak_replicas"] == 3 and "shortlist" in sized["hardware"][0]["replicas_basis"]
 
 
-def test_the_benchmark_is_planned_from_the_customers_own_load_curve():
+def test_the_benchmark_is_planned_from_the_locked_requirements():
     plan = registration.build_plan(hardware_decision(), GROUP, ASSUMPTIONS, LOCK, NOW)
     pool = plan["benchmark"]["pools"][0]
-    assert [p["rps"] for p in pool["load_points"]] == [2.0, 4.0, 8.0]          # quartiles of the hourly curve, deduplicated
-    peak = pool["load_points"][-1]
+    # 25/50/75/100/125% of the required peak (8.0 rps, growth 1x) -- not quartiles of the hourly curve
+    assert [p["rps"] for p in pool["load_points"]] == [2.0, 4.0, 6.0, 8.0, 10.0]
+    peak = pool["load_points"][3]
     assert peak["per_replica_rps"] == 8.0 / 5 and peak["requests"] == 200
     assert abs(peak["duration_min"] - 200 / (8.0 / 5) / 60) < 0.01
     hours = sum(p["duration_min"] for p in pool["load_points"]) / 60
     assert abs(pool["usd"] - round(hours * 2.0, 2)) < 0.01 and plan["benchmark"]["quote_usd"] == pool["usd"]
+
+
+def test_load_points_fall_back_to_the_load_curve_when_a_lock_predates_requirements():
+    old_lock = {k: v for k, v in LOCK.items() if k != "requirements"}
+    plan = registration.build_plan(hardware_decision(), GROUP, ASSUMPTIONS, old_lock, NOW)
+    pool = plan["benchmark"]["pools"][0]
+    assert [p["rps"] for p in pool["load_points"]] == [2.0, 4.0, 8.0]  # quartiles of the hourly curve, deduplicated
 
 
 def test_a_managed_endpoint_has_no_hardware_and_becomes_a_probe():
@@ -68,7 +77,7 @@ def test_a_managed_endpoint_has_no_hardware_and_becomes_a_probe():
     assert plan["path"] == "managed_endpoint" and plan["max_gpus"] == 0 and plan["hardware"] == []
     assert plan["benchmark"]["kind"] == "probe" and plan["latency"]["ttft_ms"] is None
     per_request = (1000 * 0.1 + 200 * 0.4) / 1e6
-    assert abs(plan["benchmark"]["quote_usd"] - round(per_request * 200 * 3, 2)) < 0.01
+    assert abs(plan["benchmark"]["quote_usd"] - round(per_request * 200 * 5, 2)) < 0.01  # 5 load points now
 
 
 def test_without_a_measured_peak_the_replicas_say_what_is_missing():
@@ -167,3 +176,28 @@ def test_plan_for_hardware_carries_the_suggestion(monkeypatch):
     monkeypatch.setattr(reg.pricing, "load", lambda *a, **k: [offer("L40S-48GB", 1.0)])
     plan = reg.plan_for(None, None, None)
     assert plan["suggested_config"] is not None and plan["suggested_config"]["gpu"] == "L40S-48GB"
+
+
+def test_replay_fixture_outside_the_fixtures_dir_is_refused():
+    with pytest.raises(ValueError, match="no replay fixture"):
+        registration._load_replay_fixture("../../../etc/passwd")
+    with pytest.raises(ValueError, match="no replay fixture"):
+        registration._load_replay_fixture("not-a-real-fixture.json")
+
+
+def test_replay_fixture_loads_and_measures_the_plan():
+    fixture = registration._load_replay_fixture("gpt-oss-20b_l40s_fp8.json")
+    assert fixture["engine"] == "vllm" and len(fixture["load_points"]) == 5
+    plan = registration.build_plan(hardware_decision(), GROUP, ASSUMPTIONS, LOCK, NOW)
+    measured = registration._apply_measurement(plan, fixture, LOCK["requirements"], mode="replay",
+                                               source="replay fixture: test")
+    assert measured["measured"] is True and measured["tier"] == "T1_profiled" and measured["mode"] == "replay"
+    assert measured["engine"] == "vllm"
+    points = measured["benchmark"]["pools"][0]["load_points"]
+    peak = points[3]  # "required peak"
+    assert peak["predicted"]["ttft_ms"] == 150.0  # the roofline's own T0 prediction, kept alongside
+    assert peak["measured"]["ttft_ms"]["p95"] == 341
+    assert peak["meets_requirements"] is True  # 341ms TTFT / 51.3ms TPOT both clear the 2000/60ms requirement
+    overload = points[4]  # "25% above required peak: where it breaks"
+    assert overload["measured"]["tpot_ms"]["p95"] == 78.4 > LOCK["requirements"]["tpot_ms"]
+    assert overload["meets_requirements"] is False  # TPOT alone breaks the SLO at this load

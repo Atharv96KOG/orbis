@@ -1,0 +1,14 @@
+{
+  "_comment": "A recorded measurement fixture (5.6 replay mode): gpt-oss-20b on 1x L40S-48GB at fp8 via vLLM, for tests and demos. Hand-authored to look like a real run's shape (TTFT/TPOT grow with load); not an actual hardware run.",
+  "engine": "vllm",
+  "engine_version": "0.6.3",
+  "backend": "skypilot",
+  "instance": "aws:g6e.xlarge",
+  "load_points": [
+    {"label": "25% of required peak", "ttft_ms": {"p50": 118, "p95": 165, "p99": 210}, "tpot_ms": {"p50": 24.1, "p95": 29.8, "p99": 34.2}, "e2e_ms": {"p50": 4938, "p95": 6125, "p99": 7040}, "requests_per_s": 2.0, "output_tokens_per_s": 385.0, "error_rate": 0.0, "batch_reached": 12},
+    {"label": "50% of required peak", "ttft_ms": {"p50": 134, "p95": 201, "p99": 268}, "tpot_ms": {"p50": 26.4, "p95": 33.9, "p99": 39.5}, "e2e_ms": {"p50": 5414, "p95": 6912, "p99": 8103}, "requests_per_s": 4.0, "output_tokens_per_s": 372.0, "error_rate": 0.0, "batch_reached": 18},
+    {"label": "75% of required peak", "ttft_ms": {"p50": 161, "p95": 258, "p99": 349}, "tpot_ms": {"p50": 29.8, "p95": 41.2, "p99": 48.7}, "e2e_ms": {"p50": 6065, "p95": 8295, "p99": 10012}, "requests_per_s": 6.0, "output_tokens_per_s": 351.0, "error_rate": 0.0, "batch_reached": 22},
+    {"label": "required peak", "ttft_ms": {"p50": 203, "p95": 341, "p99": 489}, "tpot_ms": {"p50": 34.5, "p95": 51.3, "p99": 62.8}, "e2e_ms": {"p50": 7103, "p95": 10521, "p99": 13209}, "requests_per_s": 8.0, "output_tokens_per_s": 318.0, "error_rate": 0.002, "batch_reached": 26},
+    {"label": "25% above required peak: where it breaks", "ttft_ms": {"p50": 298, "p95": 612, "p99": 980}, "tpot_ms": {"p50": 45.9, "p95": 78.4, "p99": 102.6}, "e2e_ms": {"p50": 9247, "p95": 16340, "p99": 21890}, "requests_per_s": 9.1, "output_tokens_per_s": 261.0, "error_rate": 0.034, "batch_reached": 26}
+  ]
+}

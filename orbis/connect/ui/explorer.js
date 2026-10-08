@@ -2791,12 +2791,13 @@
     const s2 = (v) => (v ? `${v.p50.toFixed(2)} s (p10 ${v.p10.toFixed(2)} – p90 ${v.p90.toFixed(2)})` : "n/a");
     const stat = (label, value, sub = "") => el("div", { class: "rt-stat" },
       el("span", { class: "rt-label", text: label }), el("span", { class: "num rt-value", text: value }), sub ? el("span", { class: "rt-sub", text: sub }) : null);
-    const head = ["", "Config", "$/month", "TTFT p50", "TPOT p50", "Throughput", "Peak mem", "SLO", "Capacity"];
+    const head = ["", "Config", "Engine", "$/month", "TTFT p50", "TPOT p50", "Throughput", "Peak mem", "SLO", "Capacity"];
     const rows = r.candidates.map((c, i) => {
       const res = c.available ? c.results : null;
       const t = res && res.throughput, rb = res && res.resource_behavior;
       return [c.recommended ? el("strong", { text: "★ best" }) : String(i + 1),
         `${c.gpus_per_replica}× ${c.gpu} · ${c.precision} (${c.replicas ?? "?"} replicas)`,
+        c.engine === "llmservingsim" ? "LLMServingSim" : "Vidur",
         c.usd_per_month != null ? usd(c.usd_per_month) : "n/a",
         res && res.ttft_ms ? `${res.ttft_ms.p50.toFixed(0)} ms` : "n/a",
         res && res.tpot_ms ? `${res.tpot_ms.p50.toFixed(1)} ms` : "n/a",
