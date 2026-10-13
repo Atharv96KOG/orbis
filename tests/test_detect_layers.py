@@ -134,6 +134,24 @@ def test_azure_openai_and_bedrock_in_terraform(tmp_path):
         (10, "bedrock", "anthropic.claude-3-5-sonnet-20240620-v1:0"), (15, "bedrock", "amazon.titan-embed-text-v2:0")}
 
 
+def test_a_bedrock_deny_is_not_bedrock_use(tmp_path):
+    # a budget's hard stop denies InvokeModel: that's no evidence the system calls Bedrock
+    files, services = repo(tmp_path, {"infra/budget.tf": '''
+        resource "aws_iam_policy" "deny" {
+          policy = jsonencode({
+            Statement = [{ Sid = "DenyBedrock", Effect = "Deny", Action = ["bedrock:InvokeModel"], Resource = "*" }]
+          })
+        }
+        data "aws_iam_policy_document" "stop" {
+          statement {
+            effect  = "Deny"
+            actions = ["bedrock:InvokeModelWithResponseStream"]
+          }
+        }
+    '''})
+    assert config.scan_config(files, services, {}).findings == []
+
+
 # --- engines ---------------------------------------------------------------------------
 
 def test_engines_from_images_commands_and_their_hosts(tmp_path):

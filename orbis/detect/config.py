@@ -300,6 +300,9 @@ def _terraform(rel: str, text: str, service: str, deployments: dict[str, str]) -
             out.append(Finding(Layer.CONFIG, rel, line, P.BEDROCK, next((g for g in model.groups() if g), None)
                                if model else None, service, (f"terraform: {where}",), 0.8))
     for m in re.finditer(r'"bedrock:(Invoke\w*|Converse\w*|\*)"', text):
+        statement = text[text.rfind("{", 0, m.start()) + 1:text.find("}", m.end()) % (len(text) + 1)]
+        if re.search(r'"?effect"?\s*[=:]\s*"Deny"', statement, re.IGNORECASE):
+            continue  # a Deny (a budget's hard stop) says the opposite of "this uses Bedrock"
         start = text.count("\n", 0, m.start()) + 1
         nearby = text[m.start():m.start() + 1500]
         model = re.search(r"foundation-model/([\w.:-]+)", nearby)

@@ -113,6 +113,8 @@ class Resolver:
         for d in dependencies:
             self.dependency_providers[d.service].add(d.provider)
         self.clients: list[Client] = []
+        self._strings: dict[tuple[str | None, str, str, int], Resolved] = {}  # string() is pure; names fan out
+        self._assigned: dict[tuple[str, str, str, bool], list[str]] = {}
 
     # --- entry point -------------------------------------------------------------------
 
@@ -369,6 +371,14 @@ class Resolver:
 
     def string(self, expr: str | None, rel: str, lang: str, depth: int = 0) -> Resolved:
         """The string value `expr` has, as far as static reading can tell, and how we know."""
+        # memoized: a common name (url, model) is assigned in many files, and each assignment's right-hand side is
+        # resolved the same way, so without it a large repo's lookups grow exponentially with depth
+        key = (expr, rel, lang, depth)
+        if key not in self._strings:
+            self._strings[key] = self._string(expr, rel, lang, depth)
+        return self._strings[key]
+
+    def _string(self, expr: str | None, rel: str, lang: str, depth: int) -> Resolved:
         if expr is None:
             return Resolved(None, "")
         expr = _strip_trailing(expr.strip(), lang)
@@ -446,6 +456,12 @@ class Resolver:
         filled = re.sub(holes, fill, body)
         return Resolved(None if unresolved else filled, f"template {expr}")
 
+    def _assignments(self, path: str, name: str, lang: str, attribute: bool) -> list[str]:
+        key = (path, name, lang, attribute)  # every lookup of a name reads every file: once per file is enough
+        if key not in self._assigned:
+            self._assigned[key] = _assignments(self.files.text(path), name, lang, attribute=attribute)
+        return self._assigned[key]
+
     def _name(self, expr: str, rel: str, lang: str, depth: int) -> Resolved:
         name = expr.rsplit(".", 1)[-1]
         service = self.services.of(rel)
@@ -459,7 +475,7 @@ class Resolver:
                       [p for p in same_lang if self.services.of(p) != service]):
             values: dict[str, tuple[str, Resolved]] = {}
             for path in scope:
-                for rhs in _assignments(self.files.text(path), name, lang, attribute="." in expr):
+                for rhs in self._assignments(path, name, lang, "." in expr):
                     resolved = self.string(rhs, path, lang, depth + 1)
                     if resolved.value is not None:
                         values.setdefault(resolved.value, (path, resolved))
