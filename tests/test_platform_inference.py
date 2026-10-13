@@ -58,3 +58,41 @@ def test_nothing_found_adds_nothing_but_self_hosted_serving():
     out = overlay(ENTITIES, RUNS, [])
     assert (out["entities"], out["relationships"], out["inference"]["call_sites"]) == ([], [], [])
     assert out["inference"]["nodes"] == ["s2"]
+
+
+TF = "terraform:nebula/aws/terraform"
+CLUSTER = {"id": "eks", "type": "infrastructure", "name": "eks", "sources": [TF],
+           "properties": {"kind": "module", "address": "module.eks", "name": "eks", "module_path": "", "file": "main.tf",
+                          "line": 69}}
+POLICY = {"id": "pol", "type": "infrastructure", "name": "app", "sources": [TF],
+          "properties": {"kind": "resource", "address": "module.iam.aws_iam_policy.app", "module_path": "module.iam",
+                         "file": "modules/iam/main.tf", "line": 270}}
+ROLE = {"id": "role", "type": "identity", "name": "app", "sources": [TF],
+        "properties": {"kind": "resource", "address": "module.iam.aws_iam_role.app", "module_path": "module.iam",
+                       "file": "modules/iam/main.tf", "line": 300}}
+
+
+def config(file, line, provider="openai", model="gpt-4o"):
+    d = detection(file, line, provider=provider, model=model, service="aetherion")
+    d.layer, d.evidence = Layer.CONFIG, [f"config: {model}"]
+    return d
+
+
+def test_a_graph_mapped_from_terraform_shows_configured_inference():
+    # an IAM grant is held by the block that encloses it; Helm settings by the cluster, one edge however many
+    found = [config("nebula/aws/terraform/modules/iam/main.tf", 288, "bedrock", None),
+             config("helix/values/globals/services.yaml", 46), config("helix/dev/agents/a.yaml", 90),
+             config("helix/values/globals/services.yaml", 43, model="text-embedding-3-small")]
+    out = overlay([CLUSTER, POLICY, ROLE], [], [], configured=found)
+    edges = {(r["source_entity"], r["target_entity"]): r for r in out["relationships"]}
+    assert set(edges) == {("pol", "inference:bedrock"), ("eks", "inference:openai")}
+    openai = edges[("eks", "inference:openai")]
+    assert (openai["relationship_type"], openai["source"], openai["settings"]) == ("CALLS", "discovery:config", 3)
+    assert openai["models"] == ["gpt-4o", "text-embedding-3-small"]
+    assert out["inference"]["nodes"] == sorted(["eks", "pol", "inference:bedrock", "inference:openai"])
+
+
+def test_configured_inference_with_nowhere_to_hang_adds_no_edge():
+    out = overlay([POLICY], [], [], configured=[config("helix/values/globals/services.yaml", 46),
+                                                config("other/root/main.tf", 3, "bedrock", None)])
+    assert out["relationships"] == [] and out["inference"]["nodes"] == []

@@ -18,6 +18,12 @@ graph's service of that name, else the repository. Code-derived edges stay
 "declared", sourced "discovery". A client the evidence couldn't attribute to a
 service gets no edge; runtime.json lists it.
 
+Configuration that points at a provider (the Discovered run's config layer) adds one "declared" CALLS edge
+per holder and provider, sourced "discovery:config", so a graph mapped from Terraform alone still shows where
+inference is. A Terraform finding is held by the block that encloses its file and line (an IAM grant of
+bedrock:InvokeModel, an inference profile); a Kubernetes or Helm setting (a model in a deployment's env) by the
+graph's one EKS cluster, where those workloads run. With no such entity the finding gets no edge.
+
 The inference path is those endpoints, the entities that call them, and the
 services that RUN those modules. Twin services marked as inference nodes
 (self-hosted serving) are on it too.
@@ -47,21 +53,36 @@ def endpoint_id(provider: str) -> str:
     return f"inference:{provider}"
 
 
-def call_sites(session: Session, project: Project) -> tuple[list[Detection], str | None]:
-    """The current Discovered run's call sites, as reviewed, and when that run finished."""
+def call_sites(session: Session, project: Project, layer: Layer = Layer.CALL_SITE) -> tuple[list[Detection], str | None]:
+    """The current Discovered run's call sites (or another layer's findings), as reviewed, and when that run finished."""
     run = stages.current_run(session, project.id, Stage.DISCOVERED)
     if run is None:
         return [], None
     rows = session.scalars(select(Detection).where(
-        Detection.stage_run_id == run.id, Detection.layer == Layer.CALL_SITE,
+        Detection.stage_run_id == run.id, Detection.layer == layer,
         Detection.status != DetectionStatus.REJECTED).order_by(Detection.file, Detection.line)).all()
     return list(rows), run.finished_at.isoformat() if run.finished_at else None
 
 
+def _config_holder(d: Detection, blocks: dict[str, list[tuple[int, dict]]], cluster: dict | None) -> tuple[dict | None, str]:
+    """(the graph entity a config finding belongs to, why), or (None, "") when the graph has none."""
+    if d.file.endswith(".tf"):
+        for suffix, entries in blocks.items():  # the Terraform block that encloses the finding's line
+            if d.file == suffix or d.file.endswith("/" + suffix):
+                enclosing = [(line, e) for line, e in entries if line <= d.line]
+                if enclosing:
+                    return max(enclosing, key=lambda t: t[0])[1], "the Terraform block at this line"
+        return None, ""
+    if cluster is not None and d.file.endswith((".yaml", ".yml", ".json")):
+        return cluster, "Kubernetes and Helm workloads run on the graph's EKS cluster"
+    return None, ""
+
+
 def overlay(entities: list[dict], relationships: list[dict], detections: list[Detection],
-            seen_at: str | None = None, runtime: dict[str, Any] | None = None) -> dict[str, Any]:
+            seen_at: str | None = None, runtime: dict[str, Any] | None = None,
+            configured: list[Detection] = ()) -> dict[str, Any]:
     """{entities, relationships, inference}: what the explorer adds to the graph for inference. `runtime` is the
-    Discovered run's runtime.json, if it has one."""
+    Discovered run's runtime.json, if it has one; `configured`, the run's config-layer findings."""
     modules = {e["properties"].get("path"): e for e in entities
                if e.get("properties", {}).get("kind") == "code_module" and e["properties"].get("path")}
     services = {e["name"]: e for e in entities if e.get("properties", {}).get("kind") == "service"}
@@ -137,6 +158,44 @@ def overlay(entities: list[dict], relationships: list[dict], detections: list[De
                 "first_seen": o.get("first_seen") or seen_at, "last_seen": o.get("last_seen") or seen_at,
                 "evidence": [f"{o['client']} -> {o['host']} x{o['count']}", *o.get("evidence", [])],
             })
+
+    blocks: dict[str, list[tuple[int, dict]]] = {}  # "<terraform root label>/<file>" -> [(line, entity)]
+    cluster = None
+    for e in entities:
+        props = e.get("properties", {})
+        label = next((s.split(":", 1)[1] for s in e.get("sources", []) if s.startswith("terraform:")), None)
+        if label is None or props.get("kind") not in ("resource", "module", "data_source") or not props.get("file"):
+            continue
+        blocks.setdefault(f"{label}/{props['file']}", []).append((int(props.get("line") or 0), e))
+        if props.get("type") == "aws_eks_cluster" or (cluster is None and props.get("kind") == "module"
+                                                      and props.get("module_path") == "" and props.get("name") == "eks"):
+            cluster = e
+    configs: dict[tuple[str, str], dict] = {}  # one edge per holder and provider, however many settings
+    for d in configured:
+        effective = d.effective
+        holder, why = _config_holder(d, blocks, cluster)
+        if holder is None:
+            continue
+        provider = Provider(effective["provider"])
+        endpoint = endpoint_for(provider, "discovery")
+        if effective["model"] and effective["model"] not in endpoint["properties"]["models"]:
+            endpoint["properties"]["models"].append(effective["model"])
+        edge = configs.get((holder["id"], provider.value))
+        if edge is None:
+            edge = configs[(holder["id"], provider.value)] = {
+                "id": f"config:{holder['id']}:{provider.value}", "source_entity": holder["id"],
+                "target_entity": endpoint["id"], "relationship_type": "CALLS", "relationship_class": "declared",
+                "confidence": d.confidence, "source": "discovery:config", "first_seen": seen_at, "last_seen": seen_at,
+                "evidence": [why], "settings": 0, "models": []}
+        edge["settings"] += 1
+        if effective["model"] and effective["model"] not in edge["models"]:
+            edge["models"].append(effective["model"])
+        if len(edge["evidence"]) < 6:
+            edge["evidence"].append(f"{d.file}:{d.line} {'; '.join(d.evidence)}")
+        holders.add(holder["id"])
+    for edge in configs.values():
+        edge["evidence"].insert(1, f"{edge['settings']} setting(s); models: {', '.join(edge['models']) or 'not named'}")
+        edges.append(edge)
 
     path = set(holders) | {e["id"] for e in endpoints.values()}
     for r in relationships:  # the services that run the calling modules

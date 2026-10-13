@@ -43,6 +43,7 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from orbis.connect import explorer
+from orbis.detect.model import Layer
 from orbis.platform import (
     auth,
     canary,
@@ -408,8 +409,10 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             payload = explorer.explorer_payload(summary, entities, relationships)
             if project:
                 detections, seen_at = inference.call_sites(session, project)
+                configured, _ = inference.call_sites(session, project, Layer.CONFIG)
                 extra = inference.overlay(entities, relationships, detections, seen_at,
-                                          runtime=runtime.runtime_document(session, store, project))
+                                          runtime=runtime.runtime_document(session, store, project),
+                                          configured=configured)
                 payload["entities"] = [*entities, *extra["entities"]]
                 payload["relationships"] = [*relationships, *extra["relationships"]]
                 payload["inference"] = extra["inference"]
