@@ -6,6 +6,8 @@
 #                                    a hosted endpoint is the answer, so Phases 5-6 take the endpoint path
 #   demo/platform/start.sh pipeline  port 8010: a steady, high-volume claims pipeline whose data must stay in the
 #                                    customer's own cloud account: ready for its own GPUs, so Phases 5-6 size them
+#   demo/platform/start.sh aetherion port 8015: Aetherion's own repos (Aetherion/, checked out beside this repo, not
+#                                    committed) with SYNTHETIC traffic shaped after its model config (see the generator)
 #
 # State (database, object store, a local credential key) lives in orbis-data/demo-<name>/, which git ignores.
 # The first run loads live prices (network) and runs every stage; later runs just restart the server.
@@ -13,23 +15,32 @@
 set -e
 NAME="${1:-chatbot}"
 HERE="$(cd "$(dirname "$0")" && pwd)"; R="$(cd "$HERE/../.." && pwd)"; cd "$R"
+TWIN=true; TERRAFORM="{enabled: false}"  # each demo is mapped from its repo alone, unless it says otherwise
 case "$NAME" in
   chatbot) PORT=8008; SERVICE=chatbot; LOCK=any; REPO="$R/tests/fixtures/detect/py-openai-chatbot/repo"
            EVIDENCE="--evidence egress_logs=$HERE/chatbot/egress.jsonl --evidence cost_allocation=$HERE/chatbot/allocation.json" ;;
   agent)   PORT=8009; SERVICE=support-agent; LOCK=recommended; REPO="$HERE/agent/repo"; EVIDENCE="" ;;
   pipeline) PORT=8010; SERVICE=claims-pipeline; LOCK=recommended; REPO="$HERE/pipeline/repo"; EVIDENCE="" ;;
-  *) echo "usage: $0 chatbot|agent|pipeline"; exit 2 ;;
+  aetherion) PORT=8015; SERVICE=aetherion; LOCK=recommended; REPO="${AETHERION_ROOT:-$R/Aetherion}"; EVIDENCE=""
+           # the graph comes from nebula, Aetherion's whole cloud IaC (read as .tf files; terraform itself never runs);
+           # the repos are still where models are found, but aren't mapped (Helm templates aren't YAML)
+           export ORBIS_GRAPH_HIDE_ROOTS="${ORBIS_GRAPH_HIDE_ROOTS-terraform:nebula/gcp/integrations/gmail}"
+           TWIN=false; TERRAFORM="{enabled: true, repository_url: https://github.com/CalfusAgentFoundry/nebula,
+    roots: [$REPO/nebula/aws/terraform, $REPO/nebula/gcp/terraform, $REPO/nebula/gcp/integrations/gmail]}" ;;
+  *) echo "usage: $0 chatbot|agent|pipeline|aetherion"; exit 2 ;;
 esac
-IN="$HERE/$NAME"; D="$R/orbis-data/demo-$NAME"; mkdir -p "$D"
+# DEMO_PORT and DEMO_COPY run a second copy of a demo beside the first, on its own port and data folder
+PORT="${DEMO_PORT:-$PORT}"
+IN="$HERE/$NAME"; D="$R/orbis-data/demo-$NAME${DEMO_COPY:+-$DEMO_COPY}"; mkdir -p "$D"
 export PATH="$R/.venv/bin:$PATH" ORBIS_DATABASE_URL="sqlite:///$D/orbis.db" ORBIS_OBJECT_STORE="$D/objects"
 cat > "$D/config.yaml" <<EOF
 output: $D/out
 connectors:
   aws: {enabled: false}
-  terraform: {enabled: false}
+  terraform: $TERRAFORM
   github: {enabled: false}
   twin:
-    enabled: true
+    enabled: $TWIN
     root: $REPO
 EOF
 # a local key that encrypts stored credentials (an OpenRouter key for quality checks); made once, kept beside the data
