@@ -99,6 +99,105 @@
   const CLASS_ORDER = Object.keys(CLASSES);
   const verb = (t) => String(t || "relates to").toLowerCase().replaceAll("_", " ");
 
+  // ---------------------------------------------------------------- infrastructure vocabulary
+  // A graph mapped from Terraform draws each block by what it is (an EKS cluster, a queue, a key), not as one
+  // "infrastructure as code" mark. Same 16x16 grid and stroke as GLYPHS; the glyph says what a block is, and a
+  // ring in one of three category hues (validated all-pairs, both themes) groups it. Inference keeps the orb.
+  const RES_GLYPHS = {
+    k8s: "M8 1.8 12.9 4.2 14.1 9.5 10.7 13.8H5.3L1.9 9.5 3.1 4.2ZM8 5.6a2.4 2.4 0 1 1 0 4.8a2.4 2.4 0 1 1 0-4.8Z",
+    lambda: "M3.5 2.5h2.5l6.5 11h1.5M8.6 7.6 4.2 13.5",
+    compute: GLYPHS.compute,
+    lb: "M2.5 8h4M6.5 8 13.5 3.5M6.5 8h7M6.5 8l7 4.5",
+    apigw: "M2.5 13.5V6.5L8 2.5l5.5 4v7M5.5 13.5V9h5v4.5",
+    dns: "M8 2.5a5.5 5.5 0 1 1 0 11a5.5 5.5 0 1 1 0-11ZM2.5 8h11M8 2.5c-2 2.8-2 8.2 0 11M8 2.5c2 2.8 2 8.2 0 11",
+    vpc: "M4.5 12.5a3 3 0 0 1-.4-6 4 4 0 0 1 7.7-.9 3 3 0 0 1 .7 6.9Z",
+    subnet: "M2.5 2.5h11v11h-11ZM8 2.5v11M2.5 8h11",
+    route: "M2.5 8h11M10 4.5 13.5 8 10 11.5",
+    db: GLYPHS.database,
+    table: "M2.5 3.5h11v9h-11ZM2.5 6.5h11M2.5 9.5h11M6.5 6.5v6",
+    bucket: GLYPHS.storage,
+    registry: "M8 2 13.5 4.8v6.4L8 14 2.5 11.2V4.8ZM2.5 4.8 8 7.6l5.5-2.8M8 7.6V14",
+    queue: "M2 5.5h3v5H2ZM6.5 5.5h3v5h-3ZM11 5.5h3v5h-3Z",
+    topic: "M8 7a1 1 0 1 1 0 2a1 1 0 1 1 0-2ZM5.2 5.2a4 4 0 0 0 0 5.6M10.8 5.2a4 4 0 0 1 0 5.6M3.1 3.1a7 7 0 0 0 0 9.8M12.9 3.1a7 7 0 0 1 0 9.8",
+    stream: "M2 5c2-2 4 2 6 0s4-2 6 0M2 8.5c2-2 4 2 6 0s4-2 6 0M2 12c2-2 4 2 6 0s4-2 6 0",
+    bus: "M2 8h12M4.5 8V5.4M8 8v2.6M11.5 8V5.4M4.5 2.4a1 1 0 1 1 0 2a1 1 0 1 1 0-2ZM11.5 2.4a1 1 0 1 1 0 2a1 1 0 1 1 0-2ZM8 11.6a1 1 0 1 1 0 2a1 1 0 1 1 0-2Z",
+    mail: GLYPHS.messaging,
+    role: GLYPHS.identity,
+    policy: "M4 2h5.5L12 4.5V14H4ZM9.5 2v2.5H12M6 9.3l1.4 1.4L10.2 8",
+    key: "M5.5 3a3 3 0 1 1 0 6a3 3 0 1 1 0-6ZM7.6 8.1l5.9 5.9M11.2 11.7l-1.6 1.6M13 13.5l-1.2 1.2",
+    lock: "M4 7.5h8v6H4ZM5.8 7.5V5.3a2.2 2.2 0 0 1 4.4 0v2.2M8 10v1.5",
+    cert: "M8 2a3.6 3.6 0 1 1 0 7.2a3.6 3.6 0 1 1 0-7.2ZM6 8.7 5 14l3-1.6 3 1.6-1-5.3",
+    shield: "M8 1.8 13 3.8v4c0 3-2.2 5.2-5 6.4-2.8-1.2-5-3.4-5-6.4v-4Z",
+    firewall: "M2.5 3.5h11v9h-11ZM2.5 6.5h11M2.5 9.5h11M6 3.5v3M10 6.5v3M6 9.5v3",
+    alarm: "M4 11.5V7.5a4 4 0 0 1 8 0v4l1.2 1.2H2.8ZM6.6 13.8a1.5 1.5 0 0 0 2.8 0",
+    logs: "M3 3h10M3 6h10M3 9h7M3 12h5",
+    trail: "M2.5 13 6 9l3 2 4.5-6.5M10.5 4.5h3v3",
+    budget: "M8 2.5a5.5 5.5 0 1 1 0 11a5.5 5.5 0 1 1 0-11ZM10 6.2c-.4-.7-1.1-1-2-1-1.2 0-2 .6-2 1.4 0 2 4 1 4 3 0 .9-.9 1.5-2.1 1.5-.9 0-1.7-.4-2.1-1.1M8 4.3v1M8 10.9v1",
+    inference: GLYPHS.inference,
+    folder: "M2 4.5h4.2l1.4 1.5H14v7.5H2Z",
+    gear: "M8 5.5a2.5 2.5 0 1 1 0 5a2.5 2.5 0 1 1 0-5ZM8 1.8v2M8 12.2v2M1.8 8h2M12.2 8h2",
+  };
+  const RES_PATHS = Object.fromEntries(Object.entries(RES_GLYPHS).map(([k, d]) => [k, new Path2D(d)]));
+  // Terraform resource type -> glyph, first match wins (AWS, Google, Kubernetes and the utility providers)
+  const RES_RULES = [
+    [/^aws_iam_(policy|role_policy)|^aws_s3_bucket_policy|^aws_ecr_repository_policy/, "policy"],
+    [/^aws_iam_|^aws_eks_access|^google_service_account|^google_.*iam_(member|binding|policy)|^google_iam_workload/, "role"],
+    [/^aws_eks_|^google_container_|^helm_release|^kubectl_|^kubernetes_(deployment|service|daemon|stateful|job|cron|ingress|config_map|namespace|service_account|cluster_role|role|priority|storage|manifest)/, "k8s"],
+    [/^aws_lambda_|^google_cloudfunctions|^google_cloud_run/, "lambda"],
+    [/^aws_(lb|alb|elb)(_|$)|^google_compute_(backend|forwarding|url_map|target_)/, "lb"],
+    [/^aws_api_gateway|^aws_apigatewayv2/, "apigw"],
+    [/^aws_route53|^google_dns/, "dns"],
+    [/^aws_wafv2?_|^aws_shield|^google_compute_security_policy/, "shield"],
+    [/^aws_security_group|^aws_vpc_security_group|^aws_network_acl|^google_compute_firewall/, "firewall"],
+    [/^aws_kms|^google_kms/, "key"],
+    [/^aws_secretsmanager|^aws_ssm_parameter|^kubernetes_secret|^google_secret_manager|^random_password|^tls_private_key/, "lock"],
+    [/^aws_acm|^google_certificate|^google_compute_ssl/, "cert"],
+    [/^aws_sqs|^google_cloud_tasks/, "queue"],
+    [/^aws_sns|^google_pubsub/, "topic"],
+    [/^aws_kinesis|^aws_msk/, "stream"],
+    [/^aws_cloudwatch_event|^aws_scheduler|^aws_pipes|^google_eventarc|^google_cloud_scheduler/, "bus"],
+    [/^aws_sesv?2?_/, "mail"],
+    [/^aws_dynamodb/, "table"],
+    [/^aws_(db_|rds_)|^google_sql_|^aws_elasticache|^google_redis|^postgresql_/, "db"],
+    [/^aws_s3|^google_storage/, "bucket"],
+    [/^aws_ecr|^google_artifact_registry|^aws_codeartifact/, "registry"],
+    [/^aws_cloudwatch_(metric|composite)_alarm|^google_monitoring|^aws_prometheus|^aws_grafana/, "alarm"],
+    [/^aws_cloudwatch_log|^google_logging/, "logs"],
+    [/^aws_cloudtrail/, "trail"],
+    [/^aws_budgets|^aws_ce_/, "budget"],
+    [/^aws_bedrock|^aws_sagemaker|^google_vertex/, "inference"],
+    [/^aws_subnet|^google_compute_subnetwork/, "subnet"],
+    [/^aws_route(_|$)|^aws_route_table|^google_compute_route/, "route"],
+    [/^aws_(vpc|internet_gateway|nat_gateway|eip|vpc_endpoint|egress_only)|^google_compute_(network|router|address|global_address)|^google_service_networking/, "vpc"],
+    [/^aws_instance|^aws_launch_template|^aws_autoscaling|^google_compute_instance|^aws_spot/, "compute"],
+    [/^kubernetes_/, "k8s"],
+    [/^(random|null|time|tls|local|archive|http|terraform)_/, "gear"],
+  ];
+  // a module is drawn by its name when that says what it is, else by its busiest kind of block
+  const MODULE_HINTS = [
+    [/api_?gateway|apigw/, "apigw"], [/eks|k8s|kube|cluster_autoscaler|priority_class|storage_class|argocd|gke/, "k8s"],
+    [/rds|database|postgres|pgadmin|cloudsql|sql/, "db"], [/dynamo/, "table"], [/(^|_)s3|bucket|gcs/, "bucket"],
+    [/sqs|queue/, "queue"], [/sns|pubsub|notification/, "topic"], [/kinesis|stream/, "stream"], [/eventbridge|scheduler/, "bus"],
+    [/(^|_)ses$|mail|gmail/, "mail"], [/route53|dns|domain/, "dns"], [/waf|armor/, "shield"], [/kms/, "key"],
+    [/vault|secret/, "lock"], [/acm|cert|mtls/, "cert"], [/iam|access|federation|identity/, "role"],
+    [/ecr|codeartifact|registry/, "registry"], [/monitoring|observability|alarm|grafana/, "alarm"], [/cloudtrail|audit/, "trail"],
+    [/lambda|webhook|function/, "lambda"], [/nlb|ingress|(^|_)lb$|load_?balancer|gateway/, "lb"], [/vpc|network/, "vpc"],
+    [/budget/, "budget"], [/bedrock|vertex|sagemaker/, "inference"], [/runner|compute|instance/, "compute"],
+  ];
+  const CATEGORIES = {
+    run: { label: "Run and route", glyphs: ["k8s", "lambda", "compute", "lb", "apigw", "dns", "vpc", "subnet", "route"] },
+    data: { label: "Data and messaging", glyphs: ["db", "table", "bucket", "registry", "queue", "topic", "stream", "bus", "mail"] },
+    access: { label: "Access and secrets", glyphs: ["role", "policy", "key", "lock", "cert", "shield", "firewall"] },
+    observe: { label: "Observability and other", glyphs: ["alarm", "logs", "trail", "budget", "folder", "gear"] },
+    inference: { label: "Inference", glyphs: ["inference"] },
+  };
+  const CATEGORY_ORDER = Object.keys(CATEGORIES);
+  const CATEGORY_OF = Object.fromEntries(CATEGORY_ORDER.flatMap((c) => CATEGORIES[c].glyphs.map((g) => [g, c])));
+  // wiring that only completes another block (an attachment, a secret's version, a bucket's settings): hidden
+  // until asked for, so a module reads as the few things it makes
+  const PLUMBING = /^aws_iam_role_policy_attachment|^aws_iam_policy_attachment|^aws_iam_role_policy$|^aws_secretsmanager_secret_version|^aws_s3_bucket_(server_side|public_access|versioning|ownership|lifecycle|logging|cors|acl|notification)|^aws_ecr_(lifecycle|repository)_policy|^aws_vpc_security_group_(ingress|egress)_rule|^aws_security_group_rule|^aws_route_table_association|^aws_eks_access_policy_association|^aws_lambda_permission|^aws_api_gateway_(method|integration|method_response|integration_response|deployment)|^aws_cloudwatch_log_resource_policy|^(random|null|time|tls|local|archive)_|^google_project_service/;
+  const resGlyph = (type) => (RES_RULES.find(([re]) => re.test(type || "")) || [null, "folder"])[1];
+
   // ---------------------------------------------------------------- data
 
   function readEmbedded() {
@@ -173,6 +272,7 @@
         cls: CLASSES[r.relationship_class] ? r.relationship_class : "declared",
         source: r.source || null, evidence: Array.isArray(r.evidence) ? r.evidence : [],
         confidence: typeof r.confidence === "number" ? r.confidence : 1, visible: true,
+        models: Array.isArray(r.models) ? r.models : null, settings: typeof r.settings === "number" ? r.settings : null,
       };
       links.push(l);
       s.out.push(l);
@@ -235,7 +335,7 @@
         const ds = Math.max(1, l.s.degree), dt = Math.max(1, l.t.degree);
         l.strength = 1 / Math.min(ds, dt);
         l.bias = ds / (ds + dt);
-        l.distance = l.type === "CONTAINS" ? 46 : 66;
+        l.distance = infra.on ? (l.type === "CONTAINS" ? 70 : 130) : l.type === "CONTAINS" ? 46 : 66;
       }
     }
 
@@ -265,6 +365,10 @@
         const pull = n.degree ? c : lone;
         n.vx -= n.x * pull;
         n.vy -= n.y * pull;
+        if (this.maxStep) { // a glide, not a jump: cap how far a node moves in one step
+          const v = Math.hypot(n.vx, n.vy);
+          if (v > this.maxStep) { n.vx *= this.maxStep / v; n.vy *= this.maxStep / v; }
+        }
         if (n.fx !== null) { n.x = n.fx; n.vx = 0; } else { n.vx *= 1 - this.velocityDecay; n.x += n.vx; }
         if (n.fy !== null) { n.y = n.fy; n.vy = 0; } else { n.vy *= 1 - this.velocityDecay; n.y += n.vy; }
       }
@@ -363,6 +467,9 @@
     cam: { k: 1, x: 0, y: 0 },
     camTween: null,
     theme: null,
+    tickMs: 1,       // a layout step's cost, ms
+    slowmo: null,    // { factor, owed }: the layout plays out factor-times slower until it settles
+    tween: null,     // a timed glide in progress (opening or leaving a module's page)
   };
 
   const canvas = $("graph");
@@ -379,9 +486,10 @@
     const v = (name) => cs.getPropertyValue(name).trim();
     app.theme = {
       well: v("--well"), raised: v("--raised"), ink: v("--ink"), ink2: v("--ink-2"), ink3: v("--ink-3"),
-      edge: v("--edge"), ring: v("--ring"), orb: v("--orb"), shadeDark: v("--shade-dark"), shadeLight: v("--shade-light"),
+      edge: v("--edge"), ring: v("--ring"), orb: v("--orb"), accent: v("--accent-text"), shadeDark: v("--shade-dark"), shadeLight: v("--shade-light"),
       src: { aws: v("--src-aws"), terraform: v("--src-terraform"), github: v("--src-github"),
              discovery: v("--src-discovery"), other: v("--src-other") },
+      cat: { run: v("--cat-run"), data: v("--cat-data"), access: v("--cat-access"), observe: v("--edge"), inference: v("--orb") },
     };
   }
   // "terraform:infra/bootstrap" is still Terraform: the hue follows the part before the colon
@@ -427,6 +535,16 @@
   }
 
   function fitTarget() {
+    if (present.on) { // presenting: clear of the caption band, and onto the highlight once there is one
+      let x0 = Infinity, y0 = Infinity, x1 = -Infinity, y1 = -Infinity;
+      for (const n of present.highlight || app.model.nodes) {
+        if (!n.visible) continue;
+        x0 = Math.min(x0, n.x - n.r); y0 = Math.min(y0, n.y - n.r); x1 = Math.max(x1, n.x + n.r); y1 = Math.max(y1, n.y + n.r);
+      }
+      const top = 190, side = present.highlight ? 360 : 80, bottom = present.highlight ? 220 : 80;
+      const k = clamp(Math.min((viewW - 2 * side) / (x1 - x0 || 1), (viewH - top - bottom) / (y1 - y0 || 1)), 0.08, 1.6);
+      return { k, x: viewW / 2 - ((x0 + x1) / 2) * k, y: top + (viewH - top - bottom) / 2 - ((y0 + y1) / 2) * k };
+    }
     const b = visibleBounds(), pad = Math.min(72, Math.min(viewW, viewH) * 0.1);
     const k = clamp(Math.min((viewW - 2 * pad) / (b.x1 - b.x0 || 1), (viewH - 2 * pad) / (b.y1 - b.y0 || 1)), 0.08, 2.2);
     return { k, x: viewW / 2 - ((b.x0 + b.x1) / 2) * k, y: viewH / 2 - ((b.y0 + b.y1) / 2) * k };
@@ -446,7 +564,7 @@
   const fit = (animate = true) => moveCamera(fitTarget(), animate);
 
   // The inference path, framed with room around it: the view the served page opens on.
-  const inferenceNodes = () => (app.model ? app.model.nodes.filter((n) => n.inference && n.visible) : []);
+  const inferenceNodes = () => (app.model ? app.model.nodes.filter((n) => n.visible && (infra.lanes || n.inference)) : []);
   function frameInference(animate = true) {
     const nodes = inferenceNodes();
     if (!nodes.length) { fit(animate); return; }
@@ -455,7 +573,9 @@
       x0 = Math.min(x0, n.x - n.r); y0 = Math.min(y0, n.y - n.r);
       x1 = Math.max(x1, n.x + n.r); y1 = Math.max(y1, n.y + n.r);
     }
-    const pad = Math.min(viewW, viewH) * 0.28;
+    if (infra.lanes && infra.lanes.sections.length) y1 = Math.max(y1, infra.lanes.restTop - 60); // modules opened from the path
+    if (infra.lanes) y0 = Math.min(y0, infra.lanes.top - 20); // clear of the switch above the lanes
+    const pad = Math.min(viewW, viewH) * (infra.lanes ? 0.1 : 0.28);
     const k = clamp(Math.min((viewW - 2 * pad) / (x1 - x0 || 1), (viewH - 2 * pad) / (y1 - y0 || 1)), 0.08, 1.3);
     moveCamera({ k, x: viewW / 2 - ((x0 + x1) / 2) * k, y: viewH / 2 - ((y0 + y1) / 2) * k }, animate);
   }
@@ -492,17 +612,34 @@
     }
   }
 
+  // what one layout step costs here (a running average), so a slowed unfolding can do a fixed share of a normal frame
+  function timedTick(layout) {
+    const t0 = performance.now();
+    layout.tick();
+    app.tickMs = 0.8 * app.tickMs + 0.2 * Math.max(0.05, performance.now() - t0);
+  }
+
   function frame(now) {
     frameRequested = false;
     let again = false;
     const layout = app.layout;
     if (layout && layout.running && !app.orbital) {
       const budget = performance.now() + 9;
-      do { layout.tick(); } while (layout.running && performance.now() < budget);
+      if (present.on) layout.tick();
+      else if (app.slowmo) { // a fifth of the ticks a normal frame would fit, so the unfolding plays out factor-times slower
+        app.slowmo.owed += Math.max(1, 9 / app.tickMs) / app.slowmo.factor;
+        for (; app.slowmo.owed >= 1 && layout.running; app.slowmo.owed--) timedTick(layout);
+        if (!layout.running && !app.slowmo.opening) { app.slowmo = null; layout.maxStep = 0; }
+      } else do { timedTick(layout); } while (layout.running && performance.now() < budget);
       dirty = true;
       again = layout.running;
     }
     if (app.orbitalTween) again = stepOrbital(now) || again;
+    if (present.on || app.slowmo) { // ease toward the fit, every frame: presenting, or unfolding every module
+      const t = fitTarget(), e = present.on ? 0.035 : 0.05;
+      app.cam.k += (t.k - app.cam.k) * e; app.cam.x += (t.x - app.cam.x) * e; app.cam.y += (t.y - app.cam.y) * e;
+      dirty = true; again = true;
+    }
     if (app.camTween) {
       const t = clamp((now - app.camTween.start) / app.camTween.duration, 0, 1), e = easeInOut(t);
       const { from, to } = app.camTween;
@@ -512,6 +649,7 @@
       if (t >= 1) app.camTween = null; else again = true;
       dirty = true;
     }
+    if (app.tween) { again = stepTween(now) || again; dirty = true; }
     if (dirty) { draw(); dirty = false; }
     if (again) requestDraw();
     else if (app.pendingFit) { // true: fit everything; a node: centre on it once the layout rests
@@ -524,12 +662,22 @@
   // ---------------------------------------------------------------- drawing
 
   function focusSet() {
+    if (present.highlight) return present.highlight;
     const n = app.hovered || app.selected;
     if (!n) return null;
     const set = new Set([n]);
     for (const l of n.out) set.add(l.t);
     for (const l of n.in) set.add(l.s);
     if (app.selected && app.hovered && app.hovered !== app.selected) set.add(app.selected);
+    // memsy is wired to eks, which is configured for OpenAI: selecting memsy lights eks -> OpenAI API too
+    const queue = [...set].filter((m) => m.inference);
+    while (queue.length) {
+      const m = queue.pop();
+      for (const l of [...m.out, ...m.in]) {
+        const o = l.s === m ? l.t : l.s;
+        if (l.inference && l.visible && !set.has(o)) { set.add(o); queue.push(o); }
+      }
+    }
     return set;
   }
 
@@ -538,6 +686,7 @@
     const T = app.theme, k = app.cam.k;
     ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
     ctx.clearRect(0, 0, viewW, viewH);
+    if (present.on) { ctx.fillStyle = T.well; ctx.fillRect(0, 0, viewW, viewH); }
     const focus = focusSet();
     const focusNode = app.hovered || app.selected;
     const margin = 60;
@@ -559,6 +708,8 @@
       ctx.globalAlpha = 1;
     }
 
+    if (infra.on) drawInfraEdges(focus, focusNode, onScreen);
+    else {
     // edges: one stroke per class, dimmed ones first, then the ones around the focus
     ctx.lineCap = "round";
     const passes = focus ? [false, true] : [false];
@@ -567,8 +718,9 @@
         ctx.beginPath();
         let any = false;
         for (const l of app.model.links) {
-          if (!l.visible || l.cls !== cls || l.s === l.t || l.inference) continue;
+          if (!l.visible || l.cls !== cls || l.s === l.t || l.inference || isFading(l)) continue;
           const touches = focusNode && (l.s === focusNode || l.t === focusNode);
+          if (infra.on && l.s.isRoot && !touches) continue;
           if (Boolean(touches) !== highlighted) continue;
           if (!onScreen(l.s) && !onScreen(l.t)) continue;
           const p = edgeGeometry(l);
@@ -581,7 +733,7 @@
         if (!any) continue;
         ctx.setLineDash(CLASSES[cls].dash);
         ctx.strokeStyle = highlighted ? T.ink2 : T.edge;
-        ctx.globalAlpha = highlighted ? 0.95 : focus ? 0.14 : app.orbital ? 0.22 : 0.62;
+        ctx.globalAlpha = highlighted ? 0.95 : focus ? 0.14 : app.orbital ? 0.22 : infra.on ? 0.34 : 0.62;
         ctx.lineWidth = highlighted ? 1.6 : 1.1;
         ctx.stroke();
       }
@@ -589,25 +741,49 @@
     ctx.setLineDash([]);
     ctx.globalAlpha = 1;
 
-    // inference: the model calls and the code that makes them, in the orb's color
-    ctx.beginPath();
-    let anyInference = false;
-    for (const l of app.model.links) {
-      if (!l.visible || !l.inference || l.s === l.t || (!onScreen(l.s) && !onScreen(l.t))) continue;
-      const p = edgeGeometry(l);
-      if (!p) continue;
-      ctx.moveTo(p[0], p[1]);
-      ctx.lineTo(p[2], p[3]);
-      if (k > 0.3) arrowHead(p);
-      anyInference = true;
+    // inference: the model calls and the code that makes them, in the orb's color; lit when the focus reaches them
+    for (const lit of [false, true]) {
+      ctx.beginPath();
+      let anyInference = false;
+      for (const l of app.model.links) {
+        if (!l.visible || !l.inference || l.s === l.t || isFading(l) || (!onScreen(l.s) && !onScreen(l.t))) continue;
+        if ((!focus || (focus.has(l.s) && focus.has(l.t))) !== lit) continue;
+        const p = edgeGeometry(l);
+        if (!p) continue;
+        ctx.moveTo(p[0], p[1]);
+        ctx.lineTo(p[2], p[3]);
+        if (k > 0.3) arrowHead(p);
+        anyInference = true;
+      }
+      if (anyInference) {
+        ctx.strokeStyle = T.orb;
+        ctx.lineWidth = lit && focus ? 2.6 : 2.2;
+        ctx.globalAlpha = lit ? 0.95 : 0.3;
+        ctx.stroke();
+        ctx.globalAlpha = 1;
+      }
     }
-    if (anyInference) {
-      ctx.strokeStyle = T.orb;
-      ctx.lineWidth = 2.2;
-      ctx.globalAlpha = focusNode && !focusNode.inference ? 0.3 : 0.95;
-      ctx.stroke();
-      ctx.globalAlpha = 1;
+
+    // edges whose ends are still fading: drawn one by one, as faint as their faintest end
+    if (app.tween) {
+      for (const l of app.model.links) {
+        if (!l.visible || l.s === l.t || !isFading(l) || (infra.on && l.s.isRoot)) continue;
+        const p = edgeGeometry(l);
+        if (!p) continue;
+        ctx.beginPath(); ctx.moveTo(p[0], p[1]); ctx.lineTo(p[2], p[3]); if (k > 0.45) arrowHead(p);
+        ctx.setLineDash(l.inference ? [] : CLASSES[l.cls].dash);
+        ctx.strokeStyle = l.inference ? T.orb : T.edge;
+        ctx.lineWidth = l.inference ? 2.2 : 1.1;
+        ctx.globalAlpha = Math.min(l.s.fade ?? 1, l.t.fade ?? 1) * (l.inference ? 0.95 : infra.on ? 0.34 : 0.62);
+        ctx.stroke();
+      }
+      ctx.setLineDash([]); ctx.globalAlpha = 1;
     }
+
+    }
+
+    if (infra.on && infra.lanes) drawLaneHeadings();
+    if (infra.on) drawEdgeLabels(onScreen);
 
     // nodes
     let visibleCount = 0;
@@ -619,7 +795,8 @@
     }
 
     // labels last, so they sit above everything
-    drawLabels(focus, visibleCount);
+    if (infra.on) drawInfraLabels(focus, visibleCount); else drawLabels(focus, visibleCount);
+    if (present.on) drawCaption();
 
     // selection: the logo's ring-and-orb, around the selected entity
     if (app.selected && app.selected.visible) {
@@ -644,6 +821,189 @@
     }
   }
 
+  const HEADING_FONT = '600 11px "Instrument Sans", ui-sans-serif, system-ui, sans-serif';
+  function drawLaneHeadings() {
+    const T = app.theme, L = infra.lanes;
+    ctx.font = HEADING_FONT;
+    ctx.textBaseline = "middle";
+    const section = (title, worldY) => {
+      ctx.textAlign = "left";
+      ctx.fillStyle = T.ink3;
+      const x0 = toScreenX(-((GRID_COLS - 1) / 2) * GRID_DX - 30), y = toScreenY(worldY);
+      ctx.fillText(title.toUpperCase(), x0, y);
+      ctx.strokeStyle = T.edge; ctx.globalAlpha = 0.35; ctx.lineWidth = 1;
+      ctx.beginPath(); ctx.moveTo(x0, y + 12); ctx.lineTo(toScreenX(((GRID_COLS - 1) / 2) * GRID_DX + 30), y + 12); ctx.stroke();
+      ctx.globalAlpha = 1;
+    };
+    for (const sec of L.sections) section(`${sec.title} · ${fmt(sec.count)}`, sec.y);
+    ctx.textAlign = "start";
+  }
+
+  // which models an inference edge carries, on the edge itself
+  function drawEdgeLabels(onScreen) {
+    if (app.cam.k < 0.5) return;
+    const T = app.theme;
+    ctx.font = LABEL_FONT;
+    ctx.textBaseline = "middle";
+    ctx.textAlign = "center";
+    ctx.lineJoin = "round";
+    for (const l of app.model.links) {
+      if (!l.visible || !l.label || (!onScreen(l.s) && !onScreen(l.t))) continue;
+      const focusNode = app.hovered || app.selected;
+      if (!infra.lanes && !(focusNode && (l.s === focusNode || l.t === focusNode))) continue;
+      const curve = edgeCurve(l);
+      if (!curve) continue;
+      const x = curve.mid[0], y = curve.mid[1] - 9;
+      ctx.lineWidth = 4; ctx.strokeStyle = T.well; ctx.strokeText(l.label, x, y);
+      ctx.fillStyle = T.accent; ctx.fillText(l.label, x, y);
+    }
+    ctx.textAlign = "start";
+  }
+
+  // ---- the infrastructure graph's relationships and names, drawn for reading
+  // Edges are curves: a gentle arc in the force layout, an S between the inference lanes. A rolled-up edge thickens
+  // with the references it stands for; every edge fades toward its middle, so long crossings recede and what's near
+  // a node reads first. A focus brings its own edges forward and all but hides the rest. Arrows only where they help.
+  function edgeCurve(l) {
+    const sx = toScreenX(l.s.x), sy = toScreenY(l.s.y), tx = toScreenX(l.t.x), ty = toScreenY(l.t.y);
+    const dx = tx - sx, dy = ty - sy, d = Math.hypot(dx, dy);
+    const rs = screenRadius(l.s) + 5, rt = screenRadius(l.t) + 7;
+    if (d < rs + rt + 4) return null;
+    if (infra.lanes && Math.abs(dx) > 60) { // between lanes: leave flat, bend, arrive flat
+      const ux = Math.sign(dx), a = [sx + ux * rs, sy], b = [tx - ux * rt, ty], mx = (a[0] + b[0]) / 2;
+      return { kind: "c", a, c1: [mx, a[1]], c2: [mx, b[1]], b, dir: [ux, 0], mid: [mx, (a[1] + b[1]) / 2] };
+    }
+    const bend = Math.min(48, d * 0.1), cx = (sx + tx) / 2 - (dy / d) * bend, cy = (sy + ty) / 2 + (dx / d) * bend;
+    const ls = Math.hypot(cx - sx, cy - sy) || 1, le = Math.hypot(tx - cx, ty - cy) || 1;
+    const a = [sx + ((cx - sx) / ls) * rs, sy + ((cy - sy) / ls) * rs], b = [tx - ((tx - cx) / le) * rt, ty - ((ty - cy) / le) * rt];
+    return { kind: "q", a, c: [cx, cy], b, dir: [(tx - cx) / le, (ty - cy) / le],
+             mid: [0.25 * a[0] + 0.5 * cx + 0.25 * b[0], 0.25 * a[1] + 0.5 * cy + 0.25 * b[1]] };
+  }
+  function traceCurve(p) {
+    ctx.moveTo(p.a[0], p.a[1]);
+    if (p.kind === "c") ctx.bezierCurveTo(p.c1[0], p.c1[1], p.c2[0], p.c2[1], p.b[0], p.b[1]);
+    else ctx.quadraticCurveTo(p.c[0], p.c[1], p.b[0], p.b[1]);
+  }
+  function curveArrow(p, size = 5.5) {
+    const [ex, ey] = p.b, [ux, uy] = p.dir, ax = ex - ux * size, ay = ey - uy * size;
+    ctx.moveTo(ax - uy * size * 0.6, ay + ux * size * 0.6);
+    ctx.lineTo(ex, ey);
+    ctx.lineTo(ax + uy * size * 0.6, ay - ux * size * 0.6);
+  }
+  const withAlpha = (color, a) => {
+    const m = /^#([0-9a-f]{6})$/i.exec(String(color).trim());
+    if (!m) return color;
+    const v = parseInt(m[1], 16);
+    return `rgba(${v >> 16}, ${(v >> 8) & 255}, ${v & 255}, ${Math.max(0, Math.min(1, a)).toFixed(3)})`;
+  };
+
+  function drawInfraEdges(focus, focusNode, onScreen) {
+    const T = app.theme, k = app.cam.k, lit = [];
+    ctx.lineCap = "round";
+    ctx.lineJoin = "round";
+    for (const l of app.model.links) {
+      if (!l.visible || l.s === l.t) continue;
+      const touches = Boolean(focusNode && (l.s === focusNode || l.t === focusNode));
+      if (l.s.isRoot && !touches) continue; // a root holds every module: its spokes aren't drawn
+      if (!onScreen(l.s) && !onScreen(l.t)) continue;
+      const fade = Math.min(l.s.fade ?? 1, l.t.fade ?? 1);
+      if (fade <= 0.01) continue;
+      const p = edgeCurve(l);
+      if (!p) continue;
+      const bright = l.inference ? !focus || (focus.has(l.s) && focus.has(l.t)) : touches;
+      if (bright && (focus || l.inference)) { lit.push([l, p, fade]); continue; }
+      const weight = l.count ? Math.log2(l.count + 1) : 1;
+      const base = focus ? 0.07 : Math.min(0.55, 0.2 + weight * 0.08);
+      const a = base * fade * (l.inference ? 1 : 1);
+      // bright at both ends, faint across the middle
+      const g = ctx.createLinearGradient(p.a[0], p.a[1], p.b[0], p.b[1]);
+      const color = l.inference ? T.orb : T.edge;
+      g.addColorStop(0, withAlpha(color, a)); g.addColorStop(0.5, withAlpha(color, a * 0.35)); g.addColorStop(1, withAlpha(color, a));
+      ctx.beginPath(); traceCurve(p);
+      ctx.strokeStyle = g;
+      ctx.lineWidth = l.inference ? 2 : Math.min(3, 0.8 + weight * 0.45);
+      ctx.stroke();
+    }
+    // what the focus touches, and the inference path, on top and whole
+    for (const [l, p, fade] of lit) {
+      ctx.beginPath(); traceCurve(p);
+      if (l.inference || k > 0.7) curveArrow(p);
+      ctx.strokeStyle = l.inference ? T.orb : T.ink2;
+      ctx.globalAlpha = (l.inference ? 0.95 : 0.85) * fade;
+      ctx.lineWidth = l.inference ? (focus ? 2.6 : 2.2) : 1.6 + Math.min(1.4, (l.count ? Math.log2(l.count + 1) : 1) * 0.3);
+      ctx.stroke();
+    }
+    ctx.globalAlpha = 1;
+  }
+
+  // Names you can read: a resource by its own name with the underscores gone (its type when the name is a
+  // placeholder like "this"), a module by name with its block count quietly beside it. Each label tries four places
+  // around its node and takes the first that covers no other name or node; the most important claim space first.
+  const PLACEHOLDER = /^(this|main|default|app|current|primary|self|all|it|cluster|role|policy|bucket|key)$/i;
+  function labelParts(n) {
+    if (n.vlabel === undefined) {
+      const tidy = (t) => String(t || "").replace(/[_-]+/g, " ").replace(/\s+/g, " ").trim();
+      let main = n.name, sub = "";
+      if (n.type === "inference") main = n.name;
+      else if (n.isModule) { main = tidy(n.props.name || n.name); sub = `${n.where ? `${n.where} · ` : ""}${fmt(n.blocks)}`; }
+      else if (n.isRoot) main = n.label || n.name;
+      else if (n.tf && n.props.kind === "module") { main = tidy(n.props.name || n.name); sub = n.nestedBlocks ? fmt(n.nestedBlocks) : ""; }
+      else if (n.tf && n.props.type) {
+        const name = String(n.props.name || ""), type = tidy(String(n.props.type).replace(/^(aws|google|kubernetes|helm|kubectl|random|null|time)_/, ""));
+        main = !name || PLACEHOLDER.test(name) ? type : tidy(name);
+      }
+      n.vlabel = main.length > 26 ? `${main.slice(0, 25)}…` : main;
+      n.vsub = sub;
+      n.vw = null;
+    }
+    return n;
+  }
+
+  function drawInfraLabels(focus, visibleCount) {
+    const T = app.theme, k = app.cam.k;
+    if (k < LABEL_MIN_ZOOM) return;
+    const onScreen = (n) => { const x = toScreenX(n.x), y = toScreenY(n.y); return x > -60 && x < viewW + 60 && y > -40 && y < viewH + 40; };
+    const visible = app.model.nodes.filter((n) => n.visible && onScreen(n) && !(n.fade != null && n.fade < 0.7));
+    const pinned = new Set([app.selected, app.hovered].filter(Boolean));
+    for (const n of visible) if ((n.inference || (infra.lanes && !n.backdrop)) && !(focus && !focus.has(n))) pinned.add(n);
+    if (focus && focus.size <= 40) for (const n of focus) pinned.add(n);
+    const showAll = (visibleCount <= 120 && k >= 0.5) || (visibleCount <= 260 && k >= 0.8) || k >= 1.2;
+    const rank = (n) => (n === app.selected || n === app.hovered ? 1e9 : 0) + (pinned.has(n) ? 1e6 : 0) + (n.isModule ? 1e3 : 0) + n.r * 10 + n.degree;
+    const candidates = visible.filter((n) => pinned.has(n) || (showAll && !(focus && !focus.has(n)))).sort((a, b) => rank(b) - rank(a));
+    const discs = visible.map((n) => { const x = toScreenX(n.x), y = toScreenY(n.y), r = screenRadius(n) + 4; return [x - r, y - r, x + r, y + r, n]; });
+    const placed = [];
+    const hits = (b, owner) => placed.some((q) => b[0] < q[2] && b[2] > q[0] && b[1] < q[3] && b[3] > q[1])
+      || discs.some((q) => q[4] !== owner && b[0] < q[2] && b[2] > q[0] && b[1] < q[3] && b[3] > q[1]);
+    const MAIN = '600 12px "Instrument Sans", ui-sans-serif, system-ui, sans-serif', SUB = '500 11px "Instrument Sans", ui-sans-serif, system-ui, sans-serif';
+    ctx.textBaseline = "middle";
+    ctx.textAlign = "left";
+    for (const n of candidates) {
+      labelParts(n);
+      if (n.vw == null) { ctx.font = MAIN; n.vw = ctx.measureText(n.vlabel).width; ctx.font = SUB; n.vsw = n.vsub ? ctx.measureText(n.vsub).width : 0; }
+      const w = n.vw + (n.vsub ? 6 + n.vsw : 0), h = 18, px = 6;
+      const x = toScreenX(n.x), y = toScreenY(n.y), r = screenRadius(n);
+      const gap = n === app.selected ? 20 : 9; // clear of the selection's orb, on the right
+      const spots = [[x + r + gap, y - h / 2], [x - r - 9 - w - 2 * px, y - h / 2], [x - w / 2 - px, y + r + 8], [x - w / 2 - px, y - r - 8 - h]];
+      let box = null;
+      for (const [bx, by] of spots) { const b = [bx, by, bx + w + 2 * px, by + h]; if (!hits(b, n)) { box = b; break; } }
+      if (!box) { if (!pinned.has(n)) continue; box = [spots[0][0], spots[0][1], spots[0][0] + w + 2 * px, spots[0][1] + h]; }
+      placed.push(box);
+      const strong = pinned.has(n);
+      ctx.globalAlpha = strong ? 0.94 : 0.82;
+      ctx.fillStyle = strong ? T.raised : T.well;
+      ctx.beginPath();
+      if (ctx.roundRect) ctx.roundRect(box[0], box[1], box[2] - box[0], h, 6); else ctx.rect(box[0], box[1], box[2] - box[0], h);
+      ctx.fill();
+      ctx.globalAlpha = 1;
+      ctx.font = MAIN;
+      ctx.fillStyle = n.type === "inference" ? T.orb : strong ? T.ink : T.ink2;
+      ctx.fillText(n.vlabel, box[0] + px, box[1] + h / 2 + 0.5);
+      if (n.vsub) { ctx.font = SUB; ctx.fillStyle = T.ink3; ctx.fillText(n.vsub, box[0] + px + n.vw + 6, box[1] + h / 2 + 0.5); }
+    }
+  }
+
+  const isFading = (l) => (l.s.fade != null && l.s.fade < 1) || (l.t.fade != null && l.t.fade < 1);
+
   function edgeGeometry(l) {
     const sx = toScreenX(l.s.x), sy = toScreenY(l.s.y), tx = toScreenX(l.t.x), ty = toScreenY(l.t.y);
     const dx = tx - sx, dy = ty - sy, d = Math.hypot(dx, dy);
@@ -663,12 +1023,15 @@
 
   function drawNode(n, dim, shadows) {
     const T = app.theme, x = toScreenX(n.x), y = toScreenY(n.y), r = screenRadius(n);
+    const fade = n.fade == null ? 1 : n.fade;
+    if (fade <= 0.01) return;
+    const alpha = (dim ? 0.2 : 1) * fade;
     if (n.inference) { // a halo of the orb's color: inference leads the picture
-      ctx.globalAlpha = dim ? 0.06 : 0.2;
+      ctx.globalAlpha = (dim ? 0.06 : 0.2) * fade;
       ctx.fillStyle = T.orb;
       ctx.beginPath(); ctx.arc(x, y, r + 11, 0, Math.PI * 2); ctx.fill();
     }
-    ctx.globalAlpha = dim ? 0.2 : 1;
+    ctx.globalAlpha = alpha;
 
     // a soft raised disc: a dark shadow down-right, a light one up-left
     ctx.fillStyle = T.raised;
@@ -681,7 +1044,7 @@
       ctx.shadowColor = "transparent"; ctx.shadowBlur = 0; ctx.shadowOffsetX = 0; ctx.shadowOffsetY = 0;
     } else {
       ctx.beginPath(); ctx.arc(x, y, r, 0, Math.PI * 2); ctx.fill();
-      ctx.lineWidth = 1; ctx.strokeStyle = T.edge; ctx.globalAlpha *= 0.5; ctx.stroke(); ctx.globalAlpha = dim ? 0.2 : 1;
+      ctx.lineWidth = 1; ctx.strokeStyle = T.edge; ctx.globalAlpha *= 0.5; ctx.stroke(); ctx.globalAlpha = alpha;
     }
 
     // entity type glyph
@@ -693,9 +1056,24 @@
       ctx.lineWidth = 1.3 / scale; // ~1.3px on screen at any zoom
       ctx.lineCap = "round";
       ctx.lineJoin = "round";
-      ctx.strokeStyle = n.type === "inference" ? T.orb : T.ink2;
-      ctx.stroke(GLYPH_PATHS[n.type] || GLYPH_PATHS.unknown);
+      ctx.strokeStyle = n.type === "inference" ? T.orb : infra.on ? T.ink : T.ink2;
+      ctx.stroke((infra.on && n.glyph && RES_PATHS[n.glyph]) || GLYPH_PATHS[n.type] || GLYPH_PATHS.unknown);
       ctx.restore();
+    }
+
+    // infrastructure view: one ring in the category's hue, open on the right like the logo's ensō
+    if (infra.on && (n.tf || n.type === "inference")) {
+      ctx.lineWidth = r >= 6 ? 2.6 : 1.8;
+      ctx.lineCap = "round";
+      ctx.strokeStyle = T.cat[n.cat] || T.cat.observe;
+      ctx.beginPath();
+      ctx.arc(x, y, r + 4, 0.4, Math.PI * 2 - 0.4);
+      ctx.stroke();
+      if (n.isModule && infra.expanded.has(n.top)) { // an open module: a second, inner ring
+        ctx.lineWidth = 1; ctx.beginPath(); ctx.arc(x, y, r - 2.5, 0, Math.PI * 2); ctx.stroke();
+      }
+      ctx.globalAlpha = 1;
+      return;
     }
 
     // provenance: one orbit arc per source, opening on the right like the logo's ensō
@@ -719,15 +1097,21 @@
 
   function labelFor(n) {
     if (n.label === undefined) {
-      n.label = n.name.length > 34 ? `${n.name.slice(0, 32)}…` : n.name;
+      n.label = n.name;
       n.labelW = null;
     }
-    if (n.labelW === null) { ctx.font = LABEL_FONT; n.labelW = ctx.measureText(n.label).width; }
+    const cut = infra.on ? 24 : 34; // modules sit closer than code does
+    if (n.label.length > cut && !n.labelCut) { n.label = `${n.label.slice(0, cut - 2)}…`; n.labelCut = true; n.labelW = null;
+    }
+    if (n.labelW == null) { ctx.font = LABEL_FONT; n.labelW = ctx.measureText(n.label).width; }
     return n.label;
   }
 
+  const LABEL_MIN_ZOOM = 0.5; // zoomed out past this, no names at all: the shape of the graph is the point
+
   function drawLabels(focus, visibleCount) {
     const T = app.theme, k = app.cam.k;
+    if (k < LABEL_MIN_ZOOM) return;
     const placed = [];
     const candidates = [];
     const priority = new Set();
@@ -755,6 +1139,7 @@
     ctx.textBaseline = "middle";
     ctx.lineJoin = "round";
     for (const n of candidates) {
+      if (n.fade != null && n.fade < 0.7) continue; // a label arrives with its node, not before
       const x = toScreenX(n.x), y = toScreenY(n.y);
       if (x < -200 || x > viewW + 20 || y < -20 || y > viewH + 20) continue;
       const text = labelFor(n);
@@ -898,15 +1283,522 @@
   const listFormat = typeof Intl.ListFormat === "function" ? new Intl.ListFormat(undefined, { type: "conjunction" }) : null;
   const listJoin = (items) => (listFormat ? listFormat.format(items) : items.join(", "));
 
+  // ---------------------------------------------------------------- infrastructure view
+  // Served with a graph view (ORBIS_GRAPH_VIEW), a graph mapped from Terraform is drawn one node per module:
+  // a module's blocks fold into it until it's opened, references between folded blocks roll up into one edge
+  // between their modules, and wiring blocks (PLUMBING) wait behind "show details". Two layouts:
+  //   inference       the path to the model providers in three lanes (wired to, where inference is configured,
+  //                   the providers), the rest of the infrastructure in a quiet grid below
+  //   infrastructure  every module, laid out by force, with the inference path lit where it sits
+  const infra = { on: false, mode: "inference", switchable: false, details: false, expanded: new Set(), lanes: null };
+  const MODE_LABELS = { inference: "Inference", infrastructure: "Infrastructure" };
+
+  function prepareInfra(model) {
+    const modules = new Map(); // "<terraform source>|module.name" -> its module node
+    for (const n of model.nodes) {
+      const p = n.props, src = n.sources.find((s) => sourceKey(s) === "terraform");
+      if (n.type === "inference") { n.glyph = "inference"; n.cat = "inference"; continue; }
+      if (!src) continue;
+      n.tf = true;
+      const address = String(p.address || "");
+      const top = /^module\.[^.[]+(\[[^\]]*\])?/.exec(address);
+      n.top = top ? `${src}|${top[0]}` : null;
+      n.plumbing = p.kind === "data_source" || PLUMBING.test(p.type || "");
+      if (p.kind === "module" && top && address === top[0]) { n.isModule = true; n.members = []; modules.set(n.top, n); }
+      else if (p.kind === "root_module") { n.isRoot = true; n.glyph = "folder"; n.label = src.split(":")[1] || n.name; }
+      else if (p.kind === "repository") n.glyph = "folder";
+      else if (p.kind === "module") n.glyph = "folder";
+      else {
+        n.glyph = resGlyph(p.type);
+        n.label = `${String(p.type || "").replace(/^(aws|google|kubernetes)_/, "")}.${p.name || n.name}`;
+      }
+    }
+    for (const n of model.nodes) {
+      if (!n.top || n.isModule) continue;
+      const mod = modules.get(n.top);
+      if (mod) { n.module = mod; mod.members.push(n); } else n.top = null;
+    }
+    for (const mod of modules.values()) {
+      const name = String(mod.props.name || mod.name).toLowerCase();
+      const hint = MODULE_HINTS.find(([re]) => re.test(name));
+      const counts = new Map();
+      for (const c of mod.members) {
+        if (!c.plumbing && c.glyph && !["gear", "policy", "folder"].includes(c.glyph)) counts.set(c.glyph, (counts.get(c.glyph) || 0) + 1);
+      }
+      const busiest = [...counts.entries()].sort((a, b) => b[1] - a[1])[0];
+      mod.glyph = hint ? hint[1] : busiest ? busiest[0] : "folder";
+      mod.blocks = mod.members.filter((c) => !c.plumbing).length;
+    }
+    // a module name two roots share (argocd on AWS and on GCP) says which cloud it's in
+    const roots = (mod) => mod.top.split("|")[0].split(":")[1] || "";
+    const seen = new Map();
+    for (const mod of modules.values()) seen.set(mod.props.name, (seen.get(mod.props.name) || 0) + 1);
+    for (const mod of modules.values()) {
+      const where = seen.get(mod.props.name) > 1 ? ` (${roots(mod).split("/")[1] || roots(mod)})` : "";
+      mod.where = where ? roots(mod).split("/")[1] || roots(mod) : "";
+      mod.label = `${mod.props.name || mod.name}${where} · ${mod.blocks}`;
+      mod.r = 12 + Math.min(10, Math.sqrt(mod.members.length) * 1.5);
+    }
+    for (const n of model.nodes) {
+      if (!n.cat) n.cat = CATEGORY_OF[n.glyph] || "observe";
+      if (n.type === "inference") n.label = n.name;
+      if (n.label !== undefined) n.labelW = null;
+    }
+    for (const n of model.nodes) { // a nested module, folded on its parent's page: how many blocks it holds
+      if (!n.tf || n.isModule || n.props.kind !== "module") continue;
+      const at = n.props.address;
+      n.nestedBlocks = model.nodes.filter((c) => c !== n && !c.plumbing && c.props.module_path && (c.props.module_path === at || c.props.module_path.startsWith(`${at}.`))).length;
+    }
+    model.modules = modules;
+    for (const l of model.links) if (l.models && l.models.length) l.label = l.models.length > 2 ? `${l.models.slice(0, 2).join(", ")} +${l.models.length - 2}` : l.models.join(", ");
+  }
+
+  // hidden by the view, not by a filter: a folded module's blocks and, until asked for, the wiring
+  const infraHidden = (n) => (infra.mode === "module" ? !infra.page.keep.has(n) || (n.plumbing && !infra.details && !n.inference)
+    : !n.inference && ((n.plumbing && !infra.details) || (n.module && !infra.expanded.has(n.top))
+    || (n.isRoot && n.sources.some((s) => served.hideRoots.includes(s)))));
+  const labelOf = (n) => n.label || n.name;
+  const nameOf = (n) => (n.isModule ? String(n.props.name || n.name) : labelOf(n));
+
+  function rebuildRollups(model) {
+    const own = (l) => !l.rollup;
+    model.links = model.links.filter(own);
+    for (const n of model.nodes) { n.out = n.out.filter(own); n.in = n.in.filter(own); }
+    const direct = new Set(model.links.filter((l) => l.s.visible && l.t.visible).map((l) => `${l.s.id}>${l.t.id}`));
+    const rep = (n) => (n.visible ? n : n.module && n.module.visible ? n.module : null);
+    const merged = new Map();
+    for (const l of model.links) {
+      if (l.s.visible && l.t.visible) continue;
+      const s = rep(l.s), t = rep(l.t);
+      if (!s || !t || s === t || direct.has(`${s.id}>${t.id}`)) continue;
+      const key = `${s.id}>${t.id}`;
+      let r = merged.get(key);
+      if (!r) {
+        r = { id: `rollup:${key}`, s, t, type: l.type, cls: l.cls, source: l.source, evidence: [], confidence: l.confidence,
+              visible: true, rollup: true, count: 0 };
+        merged.set(key, r);
+      }
+      r.count++;
+      if (r.evidence.length < 5) r.evidence.push(`${labelOf(l.s)} ${verb(l.type)} ${labelOf(l.t)}`);
+    }
+    for (const r of merged.values()) {
+      if (r.count > 5) r.evidence.push(`and ${fmt(r.count - 5)} more`);
+      r.inference = r.s.inference && r.t.inference;
+      model.links.push(r); r.s.out.push(r); r.t.in.push(r);
+    }
+    for (const n of model.nodes) n.degree = n.out.length + n.in.length;
+  }
+
+  const LANE_X = [-380, 0, 380], LANE_GAP = 92, GRID_COLS = 6, GRID_DX = 205, GRID_DY = 92;
+  const byCategoryThenName = (a, b) => CATEGORY_ORDER.indexOf(a.cat) - CATEGORY_ORDER.indexOf(b.cat) || (labelOf(a) < labelOf(b) ? -1 : 1);
+
+  const WIRED_MAX = 8; // the closest-wired blocks beside the path; the rest wait in the grid
+
+  function layInference(model) {
+    const vis = model.nodes.filter((n) => n.visible);
+    const providers = vis.filter((n) => n.type === "inference").sort(byCategoryThenName);
+    const holders = vis.filter((n) => n.inference && n.type !== "inference");
+    const onPath = new Set([...providers, ...holders]);
+    // each lane is ordered by where its neighbours sit in the next lane, so edges run straight, not across
+    const rank = new Map(providers.map((n, i) => [n, i]));
+    const centre = (n, lane) => {
+      const at = [...n.out, ...n.in].map((l) => rank.get(l.s === n ? l.t : l.s)).filter((v) => v !== undefined);
+      return at.length ? at.reduce((a, b) => a + b, 0) / at.length : lane.length;
+    };
+    holders.sort((a, b) => centre(a, providers) - centre(b, providers) || byCategoryThenName(a, b));
+    holders.forEach((n, i) => rank.set(n, i));
+    const weight = new Map();
+    for (const h of holders) {
+      for (const l of [...h.out, ...h.in]) {
+        const o = l.s === h ? l.t : l.s;
+        if (l.visible && o.visible && !onPath.has(o) && !o.isRoot && o.module !== h) weight.set(o, (weight.get(o) || 0) + (l.count || 1));
+      }
+    }
+    const wired = [...weight.keys()].sort((a, b) => weight.get(b) - weight.get(a) || byCategoryThenName(a, b)).slice(0, WIRED_MAX)
+      .sort((a, b) => centre(a, holders) - centre(b, holders) || byCategoryThenName(a, b));
+    const lanes = [wired, holders, providers];
+    let tallest = 1;
+    lanes.forEach((lane, i) => {
+      lane.forEach((n, j) => {
+        n.fx = n.x = LANE_X[i]; n.fy = n.y = (j - (lane.length - 1) / 2) * LANE_GAP; n.vx = n.vy = 0;
+      });
+      tallest = Math.max(tallest, lane.length);
+    });
+    const placed = new Set(lanes.flat());
+    let top = ((tallest - 1) / 2) * LANE_GAP + 230;
+    const sections = [];
+    for (const mod of [...lanes.flat(), ...vis].filter((n, i, all) => n.isModule && infra.expanded.has(n.top) && all.indexOf(n) === i)) {
+      const inside = mod.members.filter((c) => c.visible && !placed.has(c)).sort(byCategoryThenName);
+      if (!inside.length) continue;
+      if (!placed.has(mod)) inside.unshift(mod);
+      inside.forEach((n, j) => {
+        n.fx = n.x = ((j % GRID_COLS) - (GRID_COLS - 1) / 2) * GRID_DX;
+        n.fy = n.y = top + Math.floor(j / GRID_COLS) * GRID_DY;
+        n.vx = n.vy = 0; placed.add(n);
+      });
+      sections.push({ title: `Inside ${nameOf(mod)}`, count: mod.members.filter((c) => c.visible).length, y: top - 74 });
+      top += Math.ceil(inside.length / GRID_COLS) * GRID_DY + 150;
+    }
+    for (const n of vis) if (!placed.has(n)) n.visible = false; // the Infrastructure tab shows the rest
+    const wiredSet = new Set(wired); // links among the wired-to modules are context of context: not drawn here
+    for (const l of model.links) if (l.visible && wiredSet.has(l.s) && wiredSet.has(l.t)) l.visible = false;
+    for (const l of model.links) if (l.visible && (!l.s.visible || !l.t.visible)) l.visible = false;
+    infra.lanes = { top: -((tallest - 1) / 2) * LANE_GAP - 74, restTop: top - 74, sections,
+                    counts: lanes.map((lane) => lane.length), more: Math.max(0, weight.size - WIRED_MAX) };
+  }
+
+  // a root left out (ORBIS_GRAPH_HIDE_ROOTS) takes with it what hung only off it: its blocks with nothing else drawn
+  // to or from them (a root's spokes aren't drawn)
+  function hideLoose(model) {
+    const tied = new Set();
+    for (const l of model.links) {
+      if (!l.visible || l.s === l.t || l.s.isRoot) continue;
+      tied.add(l.s); tied.add(l.t);
+    }
+    for (const n of model.nodes) {
+      if (n.visible && !n.inference && !n.isRoot && !tied.has(n) && n.sources.every((s) => served.hideRoots.includes(s))) n.visible = false;
+    }
+    for (const l of model.links) if (l.visible && (!l.s.visible || !l.t.visible)) l.visible = false;
+  }
+
+  function releaseLanes(model) {
+    for (const n of model.nodes) n.fx = n.fy = null;
+    infra.lanes = null;
+  }
+
+  // inference: the lanes, then the camera on them; infrastructure: a fresh force layout, then fit
+  function setInfraMode(mode) {
+    if (!infra.on || mode === infra.mode) return;
+    infra.mode = mode;
+    if (mode === "infrastructure") { releaseLanes(app.model); app.layout.place(); }
+    if (mode === "infrastructure") { applyFilters({ reheat: false }); app.layout.heat(1); app.layout.settle(420); }
+    renderInfraControls();
+    applyFilters({ reheat: mode === "infrastructure" });
+    if (mode === "inference") requestAnimationFrame(() => frameInference(true));
+    else app.pendingFit = true;
+  }
+
+  function toggleModule(n) {
+    if (!n || !n.isModule) return;
+    if (infra.mode === "module") leaveModule(); else enterModule(n);
+  }
+
+  // A module's own page: the module, its blocks and the model providers they reach, laid out fresh, its name in a
+  // banner over the graph. Back (or Esc) folds it and returns to the tab it was opened from.
+  // Opening a module is a transition, not a cut. Focus: the camera leans toward the module while the rest of the
+  // graph fades away. Unfold: its blocks glide out of the module node to their places, staggered, fading in with
+  // their edges, while the camera frames them. Back plays it in reverse, and the graph returns exactly where it was.
+  const FOCUS_MS = 380, UNFOLD_MS = 1000, FOLD_MS = 420;
+
+  function enterModule(mod) {
+    if (app.tween) return;
+    const own = mod.members.filter((n) => n.props.module_path === mod.props.address); // nested modules stay folded
+    const keep = new Set([mod, ...own]);
+    for (const n of [mod, ...own]) {
+      for (const l of [...n.out, ...n.in]) {
+        const o = l.s === n ? l.t : l.s;
+        if (o.type === "inference") keep.add(o);
+      }
+    }
+    const page = infra.page = { mod, from: infra.mode, keep, cam: { ...app.cam },
+      saved: new Map(app.model.nodes.map((n) => [n, { x: n.x, y: n.y, fx: n.fx, fy: n.fy }])) };
+    const unfold = () => {
+      infra.mode = "module";
+      infra.expanded.add(mod.top);
+      releaseLanes(app.model);
+      applyFilters({ reheat: false });
+      // lay the page out off screen, then start every block at the module and let it travel to its place
+      const shown = app.model.nodes.filter((n) => n.visible);
+      shown.forEach((n, i) => { if (n !== mod) { n.x = mod.x + 40 * Math.cos(i * 2.399963); n.y = mod.y + 40 * Math.sin(i * 2.399963); } n.vx = n.vy = 0; });
+      app.layout.heat(1); app.layout.settle(500);
+      const home = page.saved.get(mod), dx = home.x - mod.x, dy = home.y - mod.y; // the module stays where it was
+      const target = new Map(shown.map((n) => [n, { x: n.x + dx, y: n.y + dy }]));
+      renderInfraControls();
+      const others = shown.filter((n) => n !== mod).sort((a, b) => Math.hypot(target.get(a).x - home.x, target.get(a).y - home.y) - Math.hypot(target.get(b).x - home.x, target.get(b).y - home.y));
+      runTween({
+        duration: UNFOLD_MS,
+        moves: [{ n: mod, x0: home.x, y0: home.y, x1: home.x, y1: home.y },
+          ...others.map((n, i) => ({ n, x0: home.x, y0: home.y, x1: target.get(n).x, y1: target.get(n).y, delay: (i / Math.max(1, others.length)) * 260 }))],
+        fades: others.map((n, i) => ({ n, from: 0, to: 1, delay: 60 + (i / Math.max(1, others.length)) * 260, duration: 520 })),
+        camera: boundsTarget([...target.values()]),
+        onDone: () => { select(mod, { center: false }); },
+      });
+    };
+    if (!motionOK()) { // no motion wanted: straight to the page
+      unfold(); finishTween(); return;
+    }
+    runTween({
+      duration: FOCUS_MS,
+      fades: app.model.nodes.filter((n) => n.visible && n !== mod).map((n) => ({ n, from: 1, to: 0 })),
+      camera: { k: clamp(app.cam.k * 1.2, 0.08, 2.2), x: viewW / 2 - mod.x * clamp(app.cam.k * 1.2, 0.08, 2.2), y: viewH / 2 - mod.y * clamp(app.cam.k * 1.2, 0.08, 2.2) },
+      onDone: unfold,
+    });
+  }
+
+  function leaveModule() {
+    const page = infra.page;
+    if (!page || app.tween) return;
+    const mod = page.mod;
+    const restore = () => {
+      infra.page = null;
+      infra.mode = page.from;
+      infra.expanded.delete(mod.top);
+      for (const [n, at] of page.saved) { n.x = at.x; n.y = at.y; n.fx = at.fx; n.fy = at.fy; n.vx = n.vy = 0; }
+      applyFilters({ reheat: false });
+      app.layout.alpha = 0; // the graph comes back as it was: no re-layout
+      renderInfraControls();
+      runTween({
+        duration: FOLD_MS,
+        fades: app.model.nodes.filter((n) => n.visible && n !== mod).map((n) => ({ n, from: 0, to: 1 })),
+        camera: page.cam,
+        onDone: () => select(mod, { center: false }),
+      });
+    };
+    if (!motionOK()) { restore(); finishTween(); return; }
+    const blocks = app.model.nodes.filter((n) => n.visible && n !== mod);
+    runTween({
+      duration: FOLD_MS,
+      moves: blocks.map((n) => ({ n, x0: n.x, y0: n.y, x1: mod.x, y1: mod.y })),
+      fades: blocks.map((n) => ({ n, from: 1, to: 0 })),
+      camera: { k: app.cam.k, x: viewW / 2 - mod.x * app.cam.k, y: viewH / 2 - mod.y * app.cam.k },
+      onDone: restore,
+    });
+  }
+
+  // the camera that frames a set of points, as fit() frames the visible graph
+  function boundsTarget(points) {
+    let x0 = Infinity, y0 = Infinity, x1 = -Infinity, y1 = -Infinity;
+    for (const p of points) { x0 = Math.min(x0, p.x - 22); y0 = Math.min(y0, p.y - 22); x1 = Math.max(x1, p.x + 22); y1 = Math.max(y1, p.y + 22); }
+    x0 -= 120; x1 += 140; // room for names beside the outermost nodes
+    const top = 90, pad = Math.min(72, Math.min(viewW, viewH) * 0.1); // room for the module banner above
+    const k = clamp(Math.min((viewW - 2 * pad) / (x1 - x0 || 1), (viewH - top - pad) / (y1 - y0 || 1)), 0.08, 2.2);
+    return { k, x: viewW / 2 - ((x0 + x1) / 2) * k, y: top + (viewH - top - pad) / 2 - ((y0 + y1) / 2) * k };
+  }
+
+  // a timed glide: nodes move from x0,y0 to x1,y1 and fade between alphas, each with an optional delay; no physics
+  // runs meanwhile. onDone fires once everything has arrived, after the fades are cleared.
+  function runTween({ duration, moves = [], fades = [], camera = null, onDone = null }) {
+    const start = performance.now();
+    for (const m of moves) { m.n.x = m.x0; m.n.y = m.y0; m.n.vx = m.n.vy = 0; }
+    for (const f of fades) f.n.fade = f.from;
+    app.layout.alpha = 0;
+    if (camera) app.camTween = { from: { ...app.cam }, to: camera, start, duration: Math.max(duration, 420) };
+    app.tween = { start, duration, moves, fades, onDone };
+    requestDraw();
+  }
+  const easeOut = (t) => 1 - Math.pow(1 - t, 3);
+  function stepTween(now) {
+    const tw = app.tween;
+    if (!tw) return false;
+    let done = true;
+    for (const m of tw.moves) {
+      const d = m.delay || 0, t = clamp((now - tw.start - d) / Math.max(1, tw.duration - d), 0, 1), e = easeOut(t);
+      m.n.x = m.x0 + (m.x1 - m.x0) * e; m.n.y = m.y0 + (m.y1 - m.y0) * e;
+      if (t < 1) done = false;
+    }
+    for (const f of tw.fades) {
+      const t = clamp((now - tw.start - (f.delay || 0)) / (f.duration || tw.duration), 0, 1);
+      f.n.fade = f.from + (f.to - f.from) * easeOut(t);
+      if (t < 1) done = false;
+    }
+    if (done) finishTween();
+    return !done;
+  }
+  function finishTween() {
+    const tw = app.tween;
+    app.tween = null;
+    if (!tw) return;
+    for (const m of tw.moves) { m.n.x = m.x1; m.n.y = m.y1; }
+    for (const f of tw.fades) f.n.fade = undefined;
+    if (tw.onDone) tw.onDone();
+    requestDraw();
+  }
+
+  for (const b of document.querySelectorAll("#graph-mode button")) b.addEventListener("click", () => setInfraMode(b.dataset.mode));
+  $("module-bar-back").addEventListener("click", leaveModule);
+
+  function renderInfraControls() {
+    $("view-section").hidden = !infra.on;
+    $("graph-mode").hidden = !(infra.on && infra.switchable) || infra.mode === "module";
+    const bar = $("module-bar");
+    bar.hidden = !(infra.on && infra.mode === "module");
+    if (!bar.hidden) {
+      const m = infra.page.mod;
+      const own = m.members.filter((n) => n.props.module_path === m.props.address && !n.plumbing && n.props.kind !== "module").length;
+      const nested = m.members.filter((n) => n.props.kind === "module" && n.props.module_path === m.props.address);
+      $("module-bar-name").textContent = nameOf(m);
+      $("module-bar-meta").textContent = `Terraform module · ${plural(own, "block")}${nested.length ? ` · ${plural(nested.length, "nested module")} folded` : ""} · ${m.top.split("|")[0].split(":")[1] || ""}`;
+    }
+    if (!infra.on) return;
+    for (const b of $("graph-mode").querySelectorAll("button")) b.setAttribute("aria-pressed", String(b.dataset.mode === infra.mode));
+    const m = app.model, plumbing = m.nodes.filter((n) => n.plumbing).length, mods = m.modules.size;
+    const open = infra.expanded.size - (infra.mode === "module" ? 1 : 0); // a module's own page isn't "every module"
+    $("view-controls").replaceChildren(
+      el("li", {}, el("button", { class: "filter-row view-toggle", type: "button", "aria-pressed": String(infra.details),
+        title: "Attachments, a secret's versions, a bucket's settings, data sources: wiring that completes another block",
+        onclick: () => { infra.details = !infra.details; applyFilters(); renderInfraControls(); } },
+        icon("0 0 16 16", "swatch glyph", RES_GLYPHS.gear), el("span", { class: "label", text: "Show wiring blocks" }),
+        el("span", { class: "count", text: fmt(plumbing) }))),
+      el("li", {}, el("button", { class: "filter-row view-toggle", type: "button", "aria-pressed": String(open > 0),
+        onclick: () => {
+          if (open) { app.slowmo = null; app.layout.maxStep = 0; infra.expanded.clear(); applyFilters(); renderInfraControls(); return; }
+          openEveryModule();
+        } },
+        icon("0 0 16 16", "swatch glyph", RES_GLYPHS.folder),
+        el("span", { class: "label", text: open ? "Fold every module" : "Open every module" }),
+        el("span", { class: "count", text: fmt(mods) }))));
+  }
+
+  // Opens the modules one after another over a couple of seconds, biggest first, each one's blocks gliding out from
+  // it at a capped speed: an unfolding you can follow, not one burst. Folding (or a second click) stops it.
+  async function openEveryModule() {
+    const run = app.slowmo = { factor: 6, owed: 0, opening: true };
+    app.layout.maxStep = 2.5;
+    // the order they sit in, left to right, so the unfolding sweeps across the graph
+    const mods = [...app.model.modules.entries()].filter(([k, n]) => n.visible && !infra.expanded.has(k))
+      .sort((a, b) => a[1].x - b[1].x);
+    // paced by blocks, not modules: a steady stream of blocks over about four seconds
+    const total = mods.reduce((sum, [, m]) => sum + m.blocks, 0) || 1;
+    for (const [key, mod] of mods) {
+      const step = Math.max(20, 4000 * mod.blocks / total);
+      if (app.slowmo !== run) return;
+      infra.expanded.add(key);
+      mod.members.forEach((c, i) => { c.x = mod.x + 6 * Math.cos(i * 2.399963); c.y = mod.y + 6 * Math.sin(i * 2.399963); c.vx = c.vy = 0; });
+      applyFilters({ reheat: false });
+      if (key === mods[0][0]) renderInfraControls(); // the button reads "Fold every module" from the first one
+      app.layout.heat(0.3);
+      requestDraw();
+      await new Promise((resolve) => setTimeout(resolve, step));
+    }
+    if (app.slowmo === run) run.opening = false;
+    renderInfraControls();
+  }
+
+  function moduleSection(n) {
+    const open = infra.expanded.has(n.top);
+    const kinds = new Map();
+    for (const c of n.members) if (!c.plumbing) kinds.set(c.glyph, (kinds.get(c.glyph) || 0) + 1);
+    const summary = [...kinds.entries()].sort((a, b) => b[1] - a[1]).slice(0, 6)
+      .map(([g, c]) => el("li", { class: "module-kind" }, icon("0 0 16 16", "swatch glyph", RES_GLYPHS[g] || RES_GLYPHS.folder),
+        el("span", { text: `${fmt(c)} ${g === "folder" ? "nested module" : g}` })));
+    const wiring = n.members.length - n.blocks;
+    return el("section", { class: "inspector-section" },
+      el("h3", { text: "Terraform module" }),
+      el("p", { class: "seen", text: `${plural(n.blocks, "block")}${wiring ? `, plus ${fmt(wiring)} wiring` : ""}, in ${n.props.file || "its root"}.` }),
+      summary.length ? el("ul", { class: "module-kinds" }, summary) : null,
+      el("button", { class: "button small", type: "button", text: infra.mode === "module" && infra.page.mod === n ? "Back to the graph" : "Open the module",
+        onclick: () => toggleModule(n) }));
+  }
+
+  // configuration that points at a provider (Discovery's config layer), on the block or cluster that holds it
+  function configuredSection(n) {
+    const links = (n.type === "inference" ? n.in : n.out).filter((l) => l.source === "discovery:config");
+    if (!links.length) return null;
+    return el("section", { class: "inspector-section" }, el("h3", { text: "Inference" }),
+      links.map((l) => el("div", { class: "inference-call" },
+        el("span", { class: "orb-dot", "aria-hidden": "true" }),
+        el("span", { translate: "no" }, n.type === "inference" ? `Configured in ${nameOf(l.s)}` : `Configured for ${l.t.name}`,
+          l.models && l.models.length ? `: ${l.models.join(", ")}` : ""),
+        el("span", { class: "where id", translate: "no" }, `${plural(l.settings || 1, "setting")}. ${(l.evidence || [])[0] || ""}`))),
+      el("p", { class: "seen", text: "Found by Discovery in configuration (Helm values, IAM grants), not in code. Review it under Phases." }));
+  }
+
+  // ---------------------------------------------------------------- presentation (#present)
+  // A narrated, slowed-down unfolding of the infrastructure tab, to record for a deck: full-bleed, the modules
+  // open one kind at a time with a caption for each step, then the inference path lights up. Only with #present
+  // in the URL (on a page served with a graph view); nothing else changes.
+  const present = { on: false, caption: null, highlight: null, done: false };
+  const PRESENT_KINDS = {
+    run: "EKS, load balancers, DNS, API gateways and the network",
+    data: "databases, buckets, registries, queues and streams",
+    access: "IAM roles and policies, keys, secrets, certificates and the WAF",
+    observe: "alarms, logs, audit trails and budgets",
+  };
+  const wait = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+  const caption = (title, text) => { present.caption = { title, text, at: performance.now() }; requestDraw(); };
+
+  async function runPresentation() {
+    present.on = true;
+    document.body.classList.add("presenting");
+    await wait(80);
+    resize();
+    select(null);
+    infra.mode = "infrastructure"; infra.details = false; infra.expanded.clear();
+    releaseLanes(app.model); app.layout.place();
+    applyFilters({ reheat: false });
+    app.layout.heat(1); app.layout.settle(700);
+    Object.assign(app.cam, fitTarget());
+    app.layout.alphaDecay = 1 - Math.pow(0.002, 1 / 1500); // settles over seconds, not a blink
+    const mods = [...app.model.modules.values()].filter((m) => m.visible);
+    const blocks = app.model.nodes.filter((n) => n.tf && !n.isRoot && n.props.kind !== "repository").length;
+    caption("Aetherion's cloud, as its Terraform describes it", `${fmt(blocks)} Terraform blocks across AWS and GCP, folded into ${fmt(mods.length)} modules`);
+    await wait(4200);
+    for (const kind of ["run", "data", "access", "observe"]) {
+      const wave = mods.filter((m) => m.cat === kind).sort((a, b) => b.members.length - a.members.length);
+      if (!wave.length) continue;
+      caption(`Opening ${CATEGORIES[kind].label.toLowerCase()}`,
+        `${plural(wave.length, "module")}, ${fmt(wave.reduce((sum, m) => sum + m.blocks, 0))} blocks: ${PRESENT_KINDS[kind]}`);
+      await wait(1400);
+      const step = Math.max(160, 3600 / wave.length);
+      for (const m of wave) {
+        infra.expanded.add(m.top);
+        m.members.forEach((c, i) => { c.x = m.x + 26 * Math.cos(i * 2.399963); c.y = m.y + 26 * Math.sin(i * 2.399963); c.vx = c.vy = 0; });
+        applyFilters({ reheat: false });
+        app.layout.heat(0.42);
+        await wait(step);
+      }
+      await wait(2600);
+    }
+    const shown = app.model.nodes.filter((n) => n.visible).length, refs = app.model.links.filter((l) => l.visible).length;
+    caption("Every module open, every reference drawn", `${fmt(shown)} entities and ${fmt(refs)} references, read from code: nothing in the cloud was touched`);
+    await wait(4500);
+    present.highlight = new Set(app.model.nodes.filter((n) => n.visible && n.inference));
+    for (const l of app.model.links) if (l.visible && l.inference) { present.highlight.add(l.s); present.highlight.add(l.t); }
+    const providers = [...present.highlight].filter((n) => n.type === "inference").map((n) => n.name);
+    caption("And where inference lives", `EKS workloads and the app's IAM role reach ${listJoin(providers)}`);
+    await wait(7000);
+    present.done = true;
+  }
+
+  function drawCaption() {
+    const T = app.theme, c = present.caption;
+    if (!c) return;
+    const fade = clamp((performance.now() - c.at) / 700, 0, 1);
+    ctx.save();
+    const band = ctx.createLinearGradient(0, 0, 0, 190); // the graph fades out under the caption
+    const clear = /^#[0-9a-f]{6}$/i.test(T.well) ? `${T.well}00` : "transparent"; // the well's own color, see-through
+    band.addColorStop(0, T.well); band.addColorStop(0.6, T.well); band.addColorStop(1, clear);
+    ctx.fillStyle = band; ctx.fillRect(0, 0, viewW, 190);
+    ctx.globalAlpha = fade;
+    ctx.textBaseline = "alphabetic";
+    ctx.textAlign = "left";
+    ctx.fillStyle = T.ink;
+    ctx.font = '600 38px "Instrument Sans", ui-sans-serif, system-ui, sans-serif';
+    ctx.fillText(c.title, 64, 96);
+    ctx.fillStyle = T.ink2;
+    ctx.font = '400 21px "Instrument Sans", ui-sans-serif, system-ui, sans-serif';
+    ctx.fillText(c.text, 64, 134);
+    ctx.globalAlpha = 1;
+    ctx.fillStyle = T.ink3;
+    ctx.font = '600 13px "Instrument Sans", ui-sans-serif, system-ui, sans-serif';
+    ctx.fillText("ORBIS  ·  IDENTITY GRAPH", 64, viewH - 48);
+    ctx.restore();
+  }
+
   // ---------------------------------------------------------------- filters
 
   function applyFilters({ reheat = true } = {}) {
     const h = app.hidden;
     for (const n of app.model.nodes) {
-      n.visible = !h.types.has(n.type) && (n.sources.length === 0 || n.sources.some((s) => !h.sources.has(s)));
+      n.visible = !h.types.has(n.type) && (n.sources.length === 0 || n.sources.some((s) => !h.sources.has(s)))
+        && !(infra.on && (h.types.has(`cat:${n.cat}`) || infraHidden(n)));
     }
+    if (infra.on) rebuildRollups(app.model);
     for (const l of app.model.links) l.visible = !h.classes.has(l.cls) && l.s.visible && l.t.visible;
+    if (infra.on && infra.mode === "inference") { layInference(app.model); reheat = false; }
+    if (infra.on && infra.mode === "infrastructure") hideLoose(app.model);
     if (app.selected && !app.selected.visible) select(null);
+    app.layout.links = app.model.links;
     app.layout.refresh();
     if (reheat && !app.orbital) {
       if (motionOK()) app.layout.heat(0.35); else { app.layout.heat(0.35); app.layout.settle(); }
@@ -938,6 +1830,12 @@
     return icon("0 0 16 16", "swatch glyph", GLYPHS[type] || GLYPHS.unknown);
   }
 
+  function categorySwatch(c) { // the category's first glyph, ringed in its hue
+    return svgEl("svg", { viewBox: "0 0 18 18", class: "swatch", "aria-hidden": "true", focusable: "false" },
+      svgEl("path", { d: "M15.4 6.6A7 7 0 1 0 15.4 11.4", stroke: `var(--cat-${c === "observe" ? "observe" : c})`, "stroke-width": "2", fill: "none" }),
+      svgEl("path", { d: RES_GLYPHS[CATEGORIES[c].glyphs[0]], transform: "translate(4.4 4.4) scale(.55)", "stroke-width": "2.2", fill: "none" }));
+  }
+
   function sourceSwatch(name) {
     const s = svgEl("svg", { viewBox: "0 0 18 18", class: "swatch", "aria-hidden": "true", focusable: "false" },
       svgEl("path", { d: "M14.6 6.2A6.2 6.2 0 1 0 14.6 11.8", stroke: sourceVar(name), "stroke-width": "2.4" }));
@@ -959,8 +1857,16 @@
     }
     for (const l of m.links) classCounts.set(l.cls, (classCounts.get(l.cls) || 0) + 1);
 
-    $("type-filters").replaceChildren(...TYPE_ORDER.filter((t) => typeCounts.has(t)).map((t) =>
-      filterRow("types", t, glyphSwatch(t), TYPE_LABELS[t], typeCounts.get(t))));
+    if (infra.on) { // what a block is for, not one "infrastructure as code" row
+      const catCounts = new Map();
+      for (const n of m.nodes) if (!n.rollup) catCounts.set(n.cat, (catCounts.get(n.cat) || 0) + 1);
+      $("types-heading").textContent = "Kinds of infrastructure";
+      $("type-filters").replaceChildren(...CATEGORY_ORDER.filter((c) => catCounts.has(c)).map((c) =>
+        filterRow("types", `cat:${c}`, categorySwatch(c), CATEGORIES[c].label, catCounts.get(c))));
+    } else {
+      $("type-filters").replaceChildren(...TYPE_ORDER.filter((t) => typeCounts.has(t)).map((t) =>
+        filterRow("types", t, glyphSwatch(t), TYPE_LABELS[t], typeCounts.get(t))));
+    }
     const sources = [...sourceCounts.entries()].sort((a, b) => b[1] - a[1] || (a[0] < b[0] ? -1 : 1));
     $("source-filters").replaceChildren(...sources.map(([s, c]) =>
       filterRow("sources", s, sourceSwatch(s), s, c, SOURCE_HUES.has(sourceKey(s)) ? null : "Sources beyond AWS, Terraform and GitHub share the neutral color")));
@@ -1039,6 +1945,23 @@
     const sites = app.model.callSites;
     $("inference-section").hidden = !sites;
     if (!sites) return;
+    const configured = app.model.links.filter((l) => l.source === "discovery:config");
+    if (!sites.length && configured.length) { // nothing in code, but configuration points at providers
+      const byProvider = new Map();
+      for (const l of configured) {
+        const e = byProvider.get(l.t) || { holders: [], models: new Set(), settings: 0 };
+        e.holders.push(l.s); (l.models || []).forEach((x) => e.models.add(x)); e.settings += l.settings || 1;
+        byProvider.set(l.t, e);
+      }
+      $("inference").replaceChildren(
+        el("p", { class: "inference-summary", text: `No model calls in code. Configuration points at ${listJoin([...byProvider.keys()].map((n) => n.name))}.` }),
+        el("ul", { "aria-label": "Configured inference" }, [...byProvider.entries()].map(([endpoint, e]) => el("li", {},
+          el("button", { class: "inference-item", type: "button", onclick: () => { if (app.view !== "graph") setView("graph"); select(endpoint); } },
+            el("span", { class: "orb-dot", "aria-hidden": "true" }),
+            el("span", { translate: "no" }, `${endpoint.name}${e.models.size ? `, ${[...e.models].slice(0, 3).join(", ")}${e.models.size > 3 ? ` +${e.models.size - 3}` : ""}` : ""}`),
+            el("span", { class: "where id", translate: "no" }, `${plural(e.settings, "setting")} in ${listJoin(e.holders.map(nameOf))}`))))));
+      return;
+    }
     const frontier = sites.filter((c) => c.frontier);
     const providers = [...new Set(frontier.map(endpointName))];
     const services = [...new Set(frontier.map((c) => c.service))];
@@ -1178,13 +2101,16 @@
     inspector.hidden = !n;
     document.body.classList.toggle("has-inspector", Boolean(n));
     if (!n) return;
-    $("inspector-type").replaceChildren(glyphSwatch(n.type), TYPE_LABELS[n.type]);
+    $("inspector-type").replaceChildren(...(infra.on && n.glyph
+      ? [icon("0 0 16 16", "swatch glyph", RES_GLYPHS[n.glyph]), n.isModule ? "Terraform module" : n.isRoot ? "Terraform root"
+        : n.type === "inference" ? TYPE_LABELS.inference : String(n.props.type || TYPE_LABELS[n.type])]
+      : [glyphSwatch(n.type), TYPE_LABELS[n.type]]));
     $("inspector-title").textContent = n.name;
 
     const sections = [];
 
     // Inference first: what this node calls, or what calls it
-    if (n.inference && app.model.callSites) {
+    if (n.inference && app.model.callSites && !(infra.on && configuredSection(n))) {
       const own = app.model.callSites.filter((c) => (n.type === "inference" ? c.endpoint === n.id : c.entity === n.id));
       const calls = own.map((c) => el("div", { class: "inference-call" },
         el("span", { class: `orb-dot${c.frontier ? "" : " self-hosted"}`, "aria-hidden": "true" }),
@@ -1205,6 +2131,15 @@
       sections.push(el("section", { class: "inspector-section" }, el("h3", { text: "Inference" }),
         calls.length ? calls : el("p", { class: "seen", text: "A self-hosted model server on the inference path." }),
         el("p", { class: "seen", text: "Found by Discovery's static analysis of the code. Review it under Phases." })));
+    }
+
+    if (infra.on) {
+      const configured = configuredSection(n);
+      if (configured) sections.push(configured);
+      if (n.isModule) sections.push(moduleSection(n));
+      else if (n.module) {
+        sections.push(el("section", { class: "inspector-section" }, el("h3", { text: "In module" }), entityLink(n.module)));
+      }
     }
 
     // Known as: the identities each source has for this one entity
@@ -1710,6 +2645,7 @@
     }
     if (e.key === "Escape") {
       if (document.body.classList.contains("zen")) { setZen(false); return; }
+      if (infra.mode === "module") { leaveModule(); return; }
       if (app.orbital) { toggleOrbital(); return; }
       if (document.body.classList.contains("rail-open")) { setRail(false); return; }
       if (app.selected) { closeInspector(); return; }
@@ -1799,40 +2735,29 @@
 
   // The phases of IMPLEMENTATION_PLAN.md, each gating the next. Discovery runs locally, before the
   // server starts; the rest run here, in the server's worker, once their milestone has built them.
-  const served = { phases: false, project: null };
+  const served = { phases: false, project: null, graphView: null, hideRoots: [] };
   const phases = { selected: null, timer: 0, token: 0 };
   const PHASES = [
     { n: 1, title: "Discovery", stages: ["discovered"],
-      text: "Maps the system into the identity graph and finds every model call in the code. It runs on this " +
-            "machine before the server starts: restart orbis-serve to run it again." },
+      text: "Maps the system and finds every model call in the code. It runs when orbis-serve starts." },
     { n: 2, title: "Traffic fingerprint", stages: ["profiled"], milestone: "M2",
-      text: "Real request volume, token counts, latency and arrival shape, read from telemetry the system already " +
-            "emits: gateway logs, OTel traces, or the provider's own usage export. No new instrumentation. A route " +
-            "with no traffic yet is labeled T0, never given an invented number." },
+      text: "Your real volume, token sizes and traffic shape, read from logs and usage exports you already have." },
     { n: 3, title: "Breakeven gate", stages: ["roi_assessed"], milestone: "M3",
-      text: "Is self-hosting worth considering at all? An interval, not a point, labeled pre-registration: current " +
-            "spend against the full cost of the alternatives (redundancy, idle capacity, engineering time, egress). " +
-            "The honest answer is often \"stay on the API\", and then nobody sees hardware options." },
+      text: "Is moving off the API worth it? Today's spend against the full cost of each alternative." },
     { n: 4, title: "Shortlist, then lock", stages: ["shortlisted", "locked"], milestone: "M4",
-      text: "Every cloud, every accelerator, three ways to pay (rent, buy, pay per use) and managed open-weight " +
-            "endpoints, narrowed to a handful of candidates beside staying on the API. Then one is locked as a signed " +
-            "decision record." },
+      text: "The best few options across clouds, GPUs and hosted endpoints, then one locked as the decision." },
     { n: 5, title: "Measure", stages: ["registered"], milestone: "M5",
-      text: "The one hardware touch, priced before it's spent: what measuring the locked model on one locked GPU " +
-            "is worth, the exact benchmark to run (your traffic's sizes and burstiness, at load levels around its " +
-            "estimated capacity), and the results back in. The measurement replaces the speed estimate everything " +
-            "else was sized on." },
+      text: "One short benchmark on the locked GPU, priced first, that replaces the speed estimate with a measurement." },
     { n: 6, title: "Size and configure", stages: ["simulated"], milestone: "M5",
-      text: "How to run it: replicas for your required peak, GPUs per replica, precision and the batch limit, " +
-            "chosen as the cheapest that meets your latency targets even if the speed lands at the slow end. " +
-            "Written out as the launch settings (vLLM, Docker, Kubernetes, EC2), with what it costs and saves." },
-    { n: 7, title: "Canary", stages: ["canaried"], milestone: "M6",
+      text: "How to run it: replicas, GPUs, precision and batch size, written out as launch settings." },
+    { n: 7, title: "Canary", stages: ["canaried"], milestone: "M6", hidden: true,
       text: "Shadow, then weighted canary traffic on the recommended configuration. Predicted versus measured " +
             "results earn the calibrated tier, and verified savings become the invoice." },
-    { n: 8, title: "Drift watch", stages: ["monitored"], milestone: "M7",
+    { n: 8, title: "Drift watch", stages: ["monitored"], milestone: "M7", hidden: true,
       text: "Usage, prices and model releases watched over time, with an alert only when the recommendation " +
             "changes, the SLO is at risk, or cost moves." },
   ];
+  const SHOWN_PHASES = PHASES.filter((ph) => !ph.hidden);  // Canary and Drift watch are left out of the UI for now
   const PHASE_STATE = {
     local: { cls: "good", label: "Done locally", d: "M3.5 8.5 6.5 11.5 12.5 4.5" },
     complete: { cls: "good", label: "Complete", d: "M3.5 8.5 6.5 11.5 12.5 4.5" },
@@ -1875,6 +2800,25 @@
   const phasesMessage = (title, text, action = null) => el("div", { class: "phases-message" },
     el("h2", { class: "empty-title", text: title }), el("p", { class: "empty-text", text }), action);
 
+  // Phases read as plain sentences: whatever renders (much of it arrives from the server, later than the page),
+  // prose loses its "(asides)" and a long footnote shows its first sentence, the rest on hover. Code, ids,
+  // commands, inputs and tables keep their text exactly.
+  const KEEP_EXACT = "pre, code, textarea, input, select, option, .id, .copy-box, .field, svg";
+  function tidyPhases(root) {
+    const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
+    const nodes = [];
+    for (let t = walker.nextNode(); t; t = walker.nextNode()) if (t.nodeValue.includes("(")) nodes.push(t);
+    for (const t of nodes) if (!t.parentElement.closest(KEEP_EXACT)) t.nodeValue = plain(t.nodeValue);
+    for (const li of root.querySelectorAll(".notes li, .bill-note, .phase-note")) {
+      if (li.children.length || li.dataset.full) continue;
+      const text = li.textContent.trim(), first = text.match(/^.{40,}?[.;](?=\s+[A-Z])/);
+      if (first && text.length > first[0].length + 20) { li.dataset.full = "1"; li.title = text; li.textContent = first[0].replace(/;$/, "."); }
+    }
+  }
+  new MutationObserver((records) => {
+    for (const r of records) for (const n of r.addedNodes) if (n.nodeType === 1) tidyPhases(n);
+  }).observe($("phases-view"), { childList: true, subtree: true });
+
   async function renderPhases() {
     clearTimeout(phases.timer);
     const box = $("phases-view");
@@ -1887,10 +2831,12 @@
         return;
       }
       const id = served.project.id;
-      const [{ project, rail }, { runs }, detections] = await Promise.all([
-        api(`/api/projects/${id}`), api(`/api/projects/${id}/runs`), api(`/api/projects/${id}/detections`)]);
+      const optional = (path) => api(`/api/projects/${id}/${path}`).catch(() => null); // a phase not run yet has nothing
+      const [{ project, rail }, { runs }, detections, roi, fingerprints, shortlist, lock, registration, simulation] = await Promise.all([
+        api(`/api/projects/${id}`), api(`/api/projects/${id}/runs`), api(`/api/projects/${id}/detections`),
+        optional("roi"), optional("fingerprints"), optional("shortlist"), optional("lock"), optional("registration"), optional("simulation")]);
       if (token !== phases.token || app.view !== "phases") return;
-      box.replaceChildren(phasesContent(project, rail, runs, detections));
+      box.replaceChildren(phasesContent(project, rail, runs, detections, { roi, fingerprints, shortlist, lock, registration, simulation }));
       if (rail.some((st) => st.status === "running" || st.status === "queued")) phases.timer = setTimeout(renderPhases, 1500);
     } catch (err) {
       if (token !== phases.token) return;
@@ -1899,35 +2845,710 @@
     }
   }
 
-  function phasesContent(project, rail, runs, detections) {
+  // ---------------------------------------------------------------- phases, as dashboards
+  // Each phase leads with what it found: a few numbers and pictures, drawn from the same APIs as the full results.
+  // The full results (runs, settings, uploads, every table) wait under Workings, unchanged. Charts are plain HTML
+  // and SVG: the page loads nothing from anywhere.
+
+  const PV_HOURS = 730; // hours in an average month
+  const usdk = (n) => (n == null || !Number.isFinite(n) ? "n/a" : Math.abs(n) >= 1e6 ? `$${(n / 1e6).toFixed(2)}M`
+    : Math.abs(n) >= 1e4 ? `$${(n / 1e3).toFixed(1)}k` : usd(n));
+  const usdc = (n) => (n == null || !Number.isFinite(n) ? "n/a" : Math.abs(n) < 100 ? `$${n.toFixed(2)}` : usd(n));
+  const share = (a, b) => (b ? `${Math.round((a / b) * 100)}%` : "n/a");
+  const amt = (q) => (q && Number.isFinite(q.amount) ? q.amount : 0);
+  const routeParts = (name) => {
+    const [svc, rest = ""] = String(name).split(": ");
+    return { svc, model: rest.replace(/^[a-z_]+\//, "") };
+  };
+
+  // ---- the parts every dashboard is made of
+
+  const pvEmpty = (text) => el("div", { class: "pv-empty" }, el("p", { text }));
+
+  function pvKpis(items) {
+    const shown = items.filter(Boolean);
+    return el("div", { class: "pv-kpis", style: `--n:${shown.length}` }, shown.map((k) => el("div", {
+      class: `pv-kpi${k.hot ? " hot" : ""}`, "data-tip": k.tip || null },
+      el("span", { class: "pv-kpi-label", text: k.label }),
+      el("span", { class: "pv-kpi-value", text: k.value }),
+      k.sub ? el("span", { class: "pv-kpi-sub", text: k.sub }) : null)));
+  }
+
+  const pvCard = (title, sub, body, span = 3, cls = "") => el("section", { class: `pv-card span-${span} ${cls}` },
+    el("header", { class: "pv-card-head" }, el("h3", { text: title }), sub ? el("span", { class: "pv-card-sub", text: sub }) : null),
+    body);
+
+  // horizontal bars, scaled to the longest; an optional marker (a threshold) on every track
+  function pvBars(rows, { max, marker, markerLabel } = {}) {
+    const top = max || Math.max(...rows.map((r) => r.value || 0), 1e-9);
+    const at = (v) => `${Math.max(0, Math.min(100, (v / top) * 100)).toFixed(1)}%`;
+    return el("div", { class: "pv-bars" }, rows.map((r) => el("div", { class: "pv-bar-row", "data-tip": r.tip || null },
+      el("span", { class: "pv-bar-label" }, el("span", { text: r.label, translate: "no" }), r.sub ? el("small", { text: r.sub }) : null),
+      el("span", { class: "pv-bar-track" },
+        el("span", { class: `pv-bar ${r.tone || "ink"}`, style: `width:${r.value > 0 ? `max(3px, ${at(r.value)})` : "0"}` }),
+        marker != null ? el("span", { class: "pv-bar-marker", style: `left:${at(marker)}`, title: markerLabel || null }) : null),
+      el("span", { class: `pv-bar-value${r.tone === "hot" ? " hot" : ""}`, text: r.text }))));
+  }
+
+  // two bars a row: before (ink) and after (the accent), with the difference
+  function pvPairs(rows) {
+    const top = Math.max(...rows.map((r) => Math.max(r.before, r.after)), 1e-9);
+    const w = (v) => `max(3px, ${Math.max(0, Math.min(100, (v / top) * 100)).toFixed(1)}%)`;
+    return el("div", { class: "pv-bars pv-pairs" }, rows.map((r) => el("div", { class: "pv-bar-row", "data-tip": r.tip || null },
+      el("span", { class: "pv-bar-label" }, el("span", { text: r.label, translate: "no" }), r.sub ? el("small", { text: r.sub }) : null),
+      el("span", { class: "pv-pair" },
+        el("span", { class: "pv-bar-track" }, el("span", { class: "pv-bar ink", style: `width:${w(r.before)}` })),
+        el("span", { class: "pv-bar-track" }, el("span", { class: `pv-bar ${r.after < r.before ? "hot" : "muted"}`, style: `width:${w(r.after)}` }))),
+      el("span", { class: `pv-bar-value${r.after < r.before ? " hot" : ""}`, text: r.text }))));
+  }
+
+  // a range per row: a bar to the typical value, a whisker across the range
+  function pvLadder(rows) {
+    const top = Math.max(...rows.map((r) => r.hi || r.mid || 0), 1e-9);
+    const at = (v) => `${Math.max(0, Math.min(100, (v / top) * 100)).toFixed(2)}%`;
+    return el("div", { class: "pv-bars pv-ladder" }, rows.map((r) => el("div", { class: `pv-bar-row${r.tone === "hot" ? " is-hot" : ""}`, "data-tip": r.tip || null },
+      el("span", { class: "pv-bar-label" }, el("span", { text: r.label, translate: "no" }), r.sub ? el("small", { text: r.sub }) : null),
+      el("span", { class: "pv-bar-track" },
+        el("span", { class: `pv-bar ${r.tone || "muted"}`, style: `width:max(3px, ${at(r.mid)})` }),
+        r.hi > r.lo ? el("span", { class: "pv-whisker", style: `left:${at(r.lo)};width:calc(${at(r.hi)} - ${at(r.lo)})` }) : null),
+      el("span", { class: `pv-bar-value${r.tone === "hot" ? " hot" : ""}`, text: r.text }))));
+  }
+
+  // stacked parts per row, each a share of the row's total
+  function pvStack(rows) {
+    const top = Math.max(...rows.map((r) => r.parts.reduce((a, p) => a + p.value, 0)), 1e-9);
+    return el("div", { class: "pv-bars pv-stack" }, rows.map((r) => el("div", { class: "pv-bar-row", "data-tip": r.tip || null },
+      el("span", { class: "pv-bar-label" }, el("span", { text: r.label, translate: "no" }), r.sub ? el("small", { text: r.sub }) : null),
+      el("span", { class: "pv-bar-track" }, el("span", { class: "pv-stack-fill" }, r.parts.map((p) => el("span", {
+        class: `pv-bar ${p.tone}`, style: `width:${((p.value / top) * 100).toFixed(2)}%` })))),
+      el("span", { class: "pv-bar-value", text: r.text }))));
+  }
+
+  function pvDonut(segments, center, sub) {
+    const total = segments.reduce((a, s) => a + s.value, 0) || 1, R = 46, C = 2 * Math.PI * R;
+    let offset = 0;
+    const arcs = segments.map((s) => {
+      const len = (s.value / total) * C;
+      const arc = svgEl("circle", { cx: 60, cy: 60, r: R, class: `pv-arc ${s.tone}`,
+        "stroke-dasharray": `${Math.max(0, len - 1.5).toFixed(2)} ${C.toFixed(2)}`, "stroke-dashoffset": (-offset).toFixed(2),
+        transform: "rotate(-90 60 60)" });
+      offset += len;
+      return arc;
+    });
+    return el("div", { class: "pv-donut" },
+      el("div", { class: "pv-donut-ring" },
+        svgEl("svg", { viewBox: "0 0 120 120", role: "img", "aria-label": segments.map((s) => `${s.label} ${share(s.value, total)}`).join(", ") },
+          svgEl("circle", { cx: 60, cy: 60, r: R, class: "pv-arc-track" }), ...arcs),
+        el("div", { class: "pv-donut-center" }, el("strong", { text: center }), el("span", { text: sub }))),
+      el("ul", { class: "pv-legend" }, segments.map((s) => el("li", {},
+        el("i", { class: s.tone }), el("span", { text: s.label }), el("b", { text: s.text || share(s.value, total) })))));
+  }
+
+  function pvGauge(value, label, sub) {
+    const len = Math.PI * 50, v = Math.max(0, Math.min(1, value));
+    return el("div", { class: "pv-gauge" },
+      svgEl("svg", { viewBox: "0 0 120 68", role: "img", "aria-label": `${label}, ${sub}` },
+        svgEl("path", { d: "M10 62 A50 50 0 0 1 110 62", class: "pv-gauge-track" }),
+        svgEl("path", { d: "M10 62 A50 50 0 0 1 110 62", class: "pv-gauge-fill", "stroke-dasharray": `${(len * v).toFixed(1)} ${len.toFixed(1)}` })),
+      el("strong", { class: "pv-gauge-value", text: label }), el("span", { class: "pv-gauge-sub", text: sub }));
+  }
+
+  // a 24-hour heat strip per row (shares of the day), shaded by each row's own busiest hour
+  function pvHeat(rows) {
+    return el("div", { class: "pv-heat" },
+      rows.map((r) => {
+        const top = Math.max(...r.values, 1e-9);
+        return el("div", { class: "pv-heat-row" }, el("span", { class: "pv-heat-label", translate: "no" }, el("span", { text: r.label }), r.sub ? el("small", { text: r.sub }) : null),
+          el("span", { class: "pv-heat-cells" }, r.values.map((v, h) => el("i", { style: `--v:${(v / top).toFixed(3)}`,
+            "data-tip": `${r.label} · ${String(h).padStart(2, "0")}:00 UTC · ${(v * 100).toFixed(1)}% of the day's requests` }))));
+      }),
+      el("div", { class: "pv-heat-row pv-heat-axis" }, el("span"), el("span", { class: "pv-heat-cells" },
+        [...Array(24)].map((_, h) => el("b", { text: h % 6 === 0 ? `${String(h).padStart(2, "0")}:00` : "" })))));
+  }
+
+  // money over the next 12 months: staying on the API against switching, the gap between them shaded
+  function pvCumulative(stay, after, lo, hi) {
+    const W = 680, H = 250, L = 58, R = 108, T = 16, B = 30, n = 12;
+    const months = [...Array(n)].map((_, i) => { const d = new Date(); d.setDate(1); d.setMonth(d.getMonth() + i + 1); return d.toLocaleString(undefined, { month: "short" }); });
+    const s = months.map((_, i) => stay * (i + 1)), a = months.map((_, i) => after * (i + 1));
+    const max = s[n - 1] * 1.08 || 1;
+    const x = (i) => L + (i / (n - 1)) * (W - L - R), y = (v) => T + (1 - v / max) * (H - T - B);
+    const path = (arr) => arr.map((v, i) => `${i ? "L" : "M"}${x(i).toFixed(1)} ${y(v).toFixed(1)}`).join(" ");
+    const gap = `${path(s)} ${a.map((_, k) => `L${x(n - 1 - k).toFixed(1)} ${y(a[n - 1 - k]).toFixed(1)}`).join(" ")} Z`;
+    const grid = [0.25, 0.5, 0.75, 1].map((f) => max * f / 1.08);
+    const parts = [
+      ...grid.map((v) => svgEl("line", { x1: L, x2: W - R, y1: y(v), y2: y(v), class: "pv-grid-line" })),
+      ...grid.map((v) => svgEl("text", { x: L - 8, y: y(v) + 4, class: "pv-axis", "text-anchor": "end" }, usdk(v))),
+      ...months.map((m, i) => (i % 2 === 1 ? svgEl("text", { x: x(i), y: H - 8, class: "pv-axis", "text-anchor": "middle" }, m) : null)).filter(Boolean),
+      svgEl("path", { d: gap, class: "pv-gap" }),
+      svgEl("path", { d: path(s), class: "pv-line stay" }),
+      svgEl("path", { d: path(a), class: "pv-line after" }),
+      svgEl("circle", { cx: x(n - 1), cy: y(s[n - 1]), r: 4, class: "pv-dot stay" }),
+      svgEl("circle", { cx: x(n - 1), cy: y(a[n - 1]), r: 4.5, class: "pv-dot after" }),
+      svgEl("text", { x: x(n - 1) + 10, y: y(s[n - 1]) + 4, class: "pv-end stay" }, usdk(s[n - 1])),
+      svgEl("text", { x: x(n - 1) + 10, y: y(a[n - 1]) + 4, class: "pv-end after" }, usdk(a[n - 1])),
+      svgEl("text", { x: x(7), y: (y(s[7]) + y(a[7])) / 2 + 6, class: "pv-gap-label", "text-anchor": "middle" }, `${usdk(s[n - 1] - a[n - 1])} left on the table`),
+    ];
+    return el("div", { class: "pv-chart" },
+      svgEl("svg", { viewBox: `0 0 ${W} ${H}`, role: "img", "aria-label": `Over 12 months: ${usdk(s[n - 1])} staying on the API, ${usdk(a[n - 1])} after switching` }, ...parts),
+      el("div", { class: "pv-chart-key" },
+        el("span", { class: "k stay", text: "Stay on the API" }), el("span", { class: "k after", text: "Switch" }),
+        lo != null && hi != null ? el("span", { class: "k range", text: `Saving range ${usdk(lo * 12)} – ${usdk(hi * 12)} a year` }) : null));
+  }
+
+  // money that counts up as the page is read: the figure lands from zero, the ticker never stops
+  function pvCountUp(node, value, fmtv) {
+    if (!motionOK()) { node.textContent = fmtv(value); return; }
+    const t0 = performance.now(), dur = 1100;
+    const step = (now) => {
+      if (!node.isConnected) return;
+      const t = Math.min(1, (now - t0) / dur), e = 1 - Math.pow(1 - t, 3);
+      node.textContent = fmtv(value * e);
+      if (t < 1) requestAnimationFrame(step);
+    };
+    requestAnimationFrame(step);
+  }
+  function pvTicker(node, perMonth) {
+    const t0 = performance.now(), perMs = perMonth / (PV_HOURS * 3600 * 1000);
+    let shown = false; // built before it's on the page: stop only once it has been shown and is gone again
+    const tick = () => {
+      if (node.isConnected) shown = true; else if (shown) { clearInterval(id); return; }
+      node.textContent = `$${((performance.now() - t0) * perMs).toFixed(2)}`;
+    };
+    const id = setInterval(tick, 90);
+    tick();
+  }
+
+  // one tooltip for every [data-tip] in the phases view
+  const pvTip = el("div", { class: "pv-tip", role: "tooltip", hidden: true });
+  document.body.append(pvTip);
+  $("phases-view").addEventListener("mouseover", (e) => {
+    const t = e.target.closest("[data-tip]");
+    if (!t) return;
+    pvTip.textContent = t.dataset.tip;
+    pvTip.hidden = false;
+  });
+  $("phases-view").addEventListener("mousemove", (e) => {
+    if (pvTip.hidden) return;
+    pvTip.style.left = `${Math.min(e.clientX + 14, innerWidth - pvTip.offsetWidth - 12)}px`;
+    pvTip.style.top = `${e.clientY + 18}px`;
+  });
+  $("phases-view").addEventListener("mouseout", (e) => {
+    if (e.target.closest("[data-tip]") && !(e.relatedTarget && e.relatedTarget.closest && e.relatedTarget.closest("[data-tip]") === e.target.closest("[data-tip]"))) pvTip.hidden = true;
+  });
+
+  function pvGo(n) {
+    phases.selected = n;
+    syncHash();
+    $("phases-view").scrollTop = 0;
+    renderPhases();
+  }
+
+  // ---- the shell: a journey across the top, the phase's dashboard, its workings folded beneath
+
+  function journeyMetric(ph, bundle, detections) {
+    const { roi, fingerprints: fp, shortlist, lock, registration, simulation } = bundle;
+    if (ph.n === 1) {
+      const live = (detections.services || []).flatMap((s) => s.detections.filter((d) => d.status !== "rejected"));
+      const models = new Set(live.map((d) => d.effective.model).filter(Boolean));
+      return live.length ? { text: `${plural(models.size, "model")} · ${fmt(live.length)} references` } : { text: "Nothing found yet" };
+    }
+    if (ph.n === 2 && fp && fp.routes && fp.routes.length) {
+      return { text: `${big(fp.routes.reduce((a, r) => a + amt(r.requests_per_month), 0) / 30)} requests a day` };
+    }
+    if (ph.n === 3 && roi && roi.roi) {
+      const leak = roi.roi.totals.saving_usd_per_month_p50 || 0;
+      return leak > 0 ? { text: `${usdk(leak)} a month leaking`, hot: true } : { text: "No leak worth fixing" };
+    }
+    if (ph.n === 4) {
+      if (lock && lock.lock) return { text: `Locked: ${lock.lock.record.decision.model}` };
+      if (shortlist && shortlist.shortlist) return { text: `${plural(shortlist.shortlist.groups.reduce((a, g) => a + g.candidates.length - 1, 0), "option")} ranked` };
+    }
+    if (ph.n === 5 && registration && registration.plan) {
+      const p = registration.plan;
+      const q = (p.benchmark || {}).quote_usd;
+      return { text: p.measured ? "Measured" : `Ready to measure · ${q ? usdc(q) : "no extra cost"}` };
+    }
+    if (ph.n === 6 && simulation && simulation.result) {
+      const r = simulation.result;
+      return { text: !r.available ? "No GPUs to size" : r.deployment ? `${r.deployment.safe_replicas * (r.deployment.tp || 1)} × ${r.gpu}` : "Sized" };
+    }
+    return { text: "Not run yet" };
+  }
+
+  function journeyBar(byStage, current, bundle, detections) {
+    return el("nav", { class: "pv-journey", "aria-label": "Phases" }, SHOWN_PHASES.map((ph) => {
+      const states = ph.stages.map((st) => phaseState(byStage[st]));
+      const done = states.every((k) => k === "complete" || k === "local");
+      const m = journeyMetric(ph, bundle, detections);
+      return el("button", {
+        class: `pv-step${ph === current ? " on" : ""}${done ? " done" : ""} st-${states[0]}`, type: "button",
+        "aria-current": ph === current ? "step" : null, onclick: () => pvGo(ph.n) },
+        el("span", { class: "pv-step-num", "aria-hidden": "true" }, done ? icon("0 0 16 16", "", "M3.5 8.5 6.5 11.5 12.5 4.5") : String(ph.n)),
+        el("span", { class: "pv-step-body" },
+          el("span", { class: "pv-step-title", text: ph.title }),
+          el("span", { class: `pv-step-metric${m.hot ? " hot" : ""}`, text: m.text })));
+    }));
+  }
+
+  function pvHead(ph, byStage, labels) {
+    const stages = ph.stages.map((st) => byStage[st]);
+    const runs = ph.n === 1 ? [] : stages.map((s) => {
+      const gated = s.status === "gated";
+      const button = s.stage === "locked" ? null : el("button", {
+        class: "button small", type: "button", disabled: !(s.available && s.can_start) || gated,
+        onclick: async () => { button.disabled = true; await startStage(s); } }, s.latest_run ? "Run again" : "Run");
+      return el("div", { class: "pv-run" }, el("span", { class: "pv-run-label", text: s.label }), stateBadge(phaseState(s)), button);
+    });
+    const problems = stages.map((s) => (s.latest_run ? runProblems(s.latest_run, labels, byStage) : null));
+    return el("header", { class: "pv-head" },
+      el("div", { class: "pv-head-text" },
+        el("p", { class: "pv-eyebrow", text: `Phase ${ph.n} of ${SHOWN_PHASES.length}` }),
+        el("h2", { class: "pv-title", id: "pv-phase-title", text: ph.title }),
+        el("p", { class: "pv-lede", text: ph.text })),
+      runs.length ? el("div", { class: "pv-head-runs" }, runs) : null,
+      ...problems.filter(Boolean).map((p) => el("div", { class: "pv-problems" }, p)));
+  }
+
+  function pvWorkings(ph, byStage, runs, labels, detections) {
+    const card = ph.n === 1 ? discoveryCard(ph, byStage.discovered, detections) : phaseCard(ph, byStage, runs, labels);
+    return el("details", { class: "pv-workings" },
+      el("summary", {}, chevron(), el("span", { text: "Workings" }), el("small", { text: "every run, setting, table and upload behind this page" })),
+      card);
+  }
+
+  function pvDashboard(ph, byStage, bundle, detections) {
+    try {
+      return ph.n === 1 ? pvDiscovery(detections)
+        : ph.n === 2 ? pvTraffic(bundle)
+        : ph.n === 3 ? pvBreakeven(bundle)
+        : ph.n === 4 ? pvShortlist(bundle, byStage)
+        : ph.n === 5 ? pvMeasure(bundle)
+        : ph.n === 6 ? pvSize(bundle) : null;
+    } catch (err) { // a dashboard that can't read its data never hides the workings
+      return pvEmpty(`This summary couldn't be drawn: ${err.message}. Everything is under Workings.`);
+    }
+  }
+
+  // ---- Phase 1: what's calling models
+
+  function pvDiscovery(detections) {
+    const live = (detections.services || []).flatMap((s) => s.detections.filter((d) => d.status !== "rejected"));
+    if (!live.length) return pvEmpty("Discovery hasn't found any model calls or settings yet.");
+    const count = (key) => { const m = new Map(); for (const d of live) { const k = key(d); m.set(k, (m.get(k) || 0) + 1); } return [...m.entries()].sort((a, b) => b[1] - a[1]); };
+    const models = count((d) => d.effective.model || "not named");
+    const providers = count((d) => PROVIDER_NAMES[d.effective.provider] || d.effective.provider);
+    const dirs = count((d) => d.file.split("/").slice(0, -1).join("/") || d.file);
+    const inCode = live.filter((d) => d.layer === "call_site").length;
+    const unnamed = live.filter((d) => !d.effective.model).length;
+    const tones = ["hot", "ink", "muted", "faint"];
+    return el("div", { class: "pv-grid" },
+      pvKpis([
+        { label: "Model references found", value: fmt(live.length), sub: `${fmt(inCode)} in code · ${fmt(live.length - inCode)} in config` },
+        { label: "Models in use", value: String(models.filter(([m]) => m !== "not named").length), sub: models.filter(([m]) => m !== "not named").slice(0, 2).map(([m]) => m).join(", ") },
+        { label: "Providers", value: String(providers.length), sub: providers.map(([p]) => p).join(", ") },
+        { label: "Places they're set", value: fmt(dirs.length), sub: "folders across the repos" },
+        unnamed ? { label: "Settings with no model named", value: String(unnamed), sub: "resolved only at deploy time", hot: true } : null,
+      ]),
+      pvCard("Models found", `${fmt(live.length)} references`, pvBars(models.slice(0, 6).map(([m, n], i) => ({
+        label: m, value: n, text: fmt(n), tone: i === 0 ? "hot" : "ink", tip: `${m}: ${plural(n, "reference")}` }))), 3),
+      pvCard("Providers", null, pvDonut(providers.slice(0, 4).map(([p, n], i) => ({ label: p, value: n, tone: tones[i], text: fmt(n) })),
+        share(providers[0][1], live.length), providers[0][0]), 3),
+      pvCard("Where they're set", "the folders with the most", pvBars(dirs.slice(0, 6).map(([d, n]) => ({
+        label: d.split("/").slice(-2).join("/"), sub: d.split("/").slice(0, -2).join("/"), value: n, text: fmt(n), tip: `${d}: ${plural(n, "reference")}` }))), 6));
+  }
+
+  // ---- Phase 2: the traffic, measured
+
+  function pvTraffic(bundle) {
+    const fp = bundle.fingerprints;
+    if (!fp || !fp.routes || !fp.routes.length) return pvEmpty("Run Profiled with a usage export or gateway logs to see your traffic.");
+    const routes = fp.routes;
+    const req = routes.reduce((a, r) => a + amt(r.requests_per_month), 0);
+    const tin = routes.reduce((a, r) => a + amt(r.input_tokens_per_month), 0), tout = routes.reduce((a, r) => a + amt(r.output_tokens_per_month), 0);
+    const hours = [...Array(24)].map((_, h) => routes.reduce((a, r) => a + (r.diurnal ? r.diurnal[h] : 0) * amt(r.requests_per_month), 0));
+    const busiest = hours.indexOf(Math.max(...hours));
+    const week = [...Array(7)].map((_, d) => routes.reduce((a, r) => a + (r.weekly ? r.weekly[d] : 0) * amt(r.requests_per_month), 0));
+    const spiky = routes.reduce((b, r) => (amt(r.peak_to_mean) > amt(b.peak_to_mean) ? r : b), routes[0]);
+    const logged = (fp.sources || []).reduce((a, s) => a + (s.records || 0), 0);
+    const name = (r) => `${r.service || r.provider} · ${r.model}`;
+    return el("div", { class: "pv-grid" },
+      pvKpis([
+        { label: "Requests a month", value: big(req), sub: `${big(req / 30)} a day` },
+        { label: "Tokens a day", value: big((tin + tout) / 30), sub: `${Math.round(tin / (tout || 1))} prompt tokens per answer token` },
+        { label: "Busiest hour", value: `${String(busiest).padStart(2, "0")}:00 UTC`, sub: `${share(hours[busiest], req)} of the day's requests` },
+        { label: "Sharpest spike", value: `${amt(spiky.peak_to_mean).toFixed(1)}×`, sub: `its average · ${spiky.service || spiky.model}`, hot: amt(spiky.peak_to_mean) > 5 },
+        { label: "Measured from", value: fmt(logged), sub: `logged requests · ${plural((fp.sources || []).length, "source")}` },
+      ]),
+      pvCard("When requests arrive", "share of each route's day, by hour", pvHeat(routes.map((r) => ({ label: r.service || r.model, sub: r.model, values: r.diurnal || Array(24).fill(0) }))), 4),
+      pvCard("By weekday", null, pvBars(["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"].map((d, i) => ({
+        label: d, value: week[i], text: share(week[i], req), tone: week[i] === Math.max(...week) ? "hot" : "ink" }))), 2),
+      pvCard("Prompts against answers", "tokens a month", el("div", {},
+        pvStack(routes.map((r) => ({ label: r.service || r.model, sub: r.model,
+          text: amt(r.output_tokens_per_month) > 0 ? `${Math.round(amt(r.input_tokens_per_month) / amt(r.output_tokens_per_month))}:1` : "prompt only",
+          tip: `${name(r)}: ${big(amt(r.input_tokens_per_month))} in, ${big(amt(r.output_tokens_per_month))} out`,
+          parts: [{ value: amt(r.input_tokens_per_month), tone: "ink" }, { value: amt(r.output_tokens_per_month), tone: "hot" }] }))),
+        el("div", { class: "pv-key" }, el("span", { class: "k ink", text: "prompt" }), el("span", { class: "k hot", text: "answer" }))), 3),
+      pvCard("Request size", "prompt tokens · typical bar, the largest 5% as a whisker", pvLadder(routes.filter((r) => r.input_tokens).map((r) => ({
+        label: r.service || r.model, sub: r.model, lo: r.input_tokens.p50, mid: r.input_tokens.p50, hi: r.input_tokens.p95, tone: "ink",
+        text: `${fmt(Math.round(r.input_tokens.p50))} · ${fmt(Math.round(r.input_tokens.p95))}`,
+        tip: `${name(r)}: typical ${fmt(Math.round(r.input_tokens.p50))} prompt tokens, largest 5% above ${fmt(Math.round(r.input_tokens.p95))}` }))), 3));
+  }
+
+  // ---- Phase 3: the breakeven gate, read as the money leaking out of the bill
+
+  function pvBreakeven(bundle) {
+    const roi = bundle.roi && bundle.roi.roi;
+    if (!roi) return pvEmpty("Run ROI-assessed to see what your AI bill is really costing you.");
+    const priced = roi.routes.filter((r) => r.api_cost_usd_per_month);
+    const spend = roi.totals.api_usd_per_month_p50 || priced.reduce((a, r) => a + r.api_cost_usd_per_month.p50, 0);
+    const save = (r, q = "p50") => Math.max(0, ((r.savings_usd_per_month || {})[q]) || 0);
+    const leak = roi.totals.saving_usd_per_month_p50 != null ? Math.max(0, roi.totals.saving_usd_per_month_p50) : priced.reduce((a, r) => a + save(r), 0);
+    const leakLo = priced.reduce((a, r) => a + save(r, "p10"), 0), leakHi = priced.reduce((a, r) => a + save(r, "p90"), 0);
+    const leaking = priced.filter((r) => save(r) > 0).sort((a, b) => save(b) - save(a));
+    const best = (r) => Object.entries(r.categories || {}).sort((a, b) => a[1].cost_usd_per_month.p50 - b[1].cost_usd_per_month.p50)[0];
+    const chance = priced.reduce((a, r) => a + r.api_cost_usd_per_month.p50 * (r.savings_probability || 0), 0) / (priced.reduce((a, r) => a + r.api_cost_usd_per_month.p50, 0) || 1);
+    const pastBe = priced.filter((r) => r.breakeven_tokens_per_day && r.breakeven_tokens_per_day.p50 && r.tokens_per_day >= r.breakeven_tokens_per_day.p50);
+
+    // the hero: what's leaking, how fast, and a counter that keeps running while you read
+    const figure = el("span", { class: "pv-hero-num" });
+    const ticker = el("b", { class: "pv-hero-tick" });
+    pvCountUp(figure, leak, usd);
+    pvTicker(ticker, leak);
+    const hero = leak > 0 ? el("section", { class: "pv-hero span-6" },
+      el("div", { class: "pv-hero-main" },
+        el("p", { class: "pv-hero-eyebrow" }, el("span", { class: "pv-pulse", "aria-hidden": "true" }), "Money leaking from your AI bill"),
+        el("p", { class: "pv-hero-figure" }, figure, el("span", { class: "pv-hero-unit", text: "a month" })),
+        el("p", { class: "pv-hero-line", text: `${share(leak, spend)} of your ${usd(spend)} monthly API spend buys nothing a cheaper option wouldn't.` }),
+        el("p", { class: "pv-hero-meta" }, `${usdc(leak / PV_HOURS)} an hour · ${usd(leak / 30.4)} a day · `, ticker, " since you opened this page")),
+      el("div", { class: "pv-hero-side" },
+        el("button", { class: "pv-cta", type: "button", onclick: () => pvGo(4) }, "See the way out", icon("0 0 16 16", "", "M3 8h10M9 4l4 4-4 4")),
+        el("p", { class: "pv-fine", text: "If an open model holds your quality bar: Phase 5 checks it before anything moves." })))
+      : el("section", { class: "pv-hero calm span-6" },
+        el("div", { class: "pv-hero-main" },
+          el("p", { class: "pv-hero-eyebrow", text: "Your AI bill" }),
+          el("p", { class: "pv-hero-figure" }, el("span", { class: "pv-hero-num", text: usd(spend) }), el("span", { class: "pv-hero-unit", text: "a month" })),
+          el("p", { class: "pv-hero-line", text: "Nothing leaking worth a migration: staying on the API is the cheapest way to run this today." })));
+
+    // what's exposed: the inefficiencies, worst first, each with what it costs
+    const exposures = [];
+    const overkill = leaking.filter((r) => { const q = ((r.categories || {}).managed_endpoint || {}).quality_profile; return q && (q.verdict === "better" || q.verdict === "on_par"); });
+    if (overkill.length) {
+      const sp = overkill[0].switch_point || {};
+      exposures.push({ sev: "critical", title: "Frontier prices for work an open model already matches",
+        text: `${plural(overkill.length, "route")} on ${listJoin([...new Set(overkill.map((r) => routeParts(r.name).model))])}. A hosted open model scores as well or better on public benchmarks${sp.managed_usd_per_mtok != null ? `, at $${sp.managed_usd_per_mtok.toFixed(2)} instead of $${sp.api_usd_per_mtok.toFixed(2)} per million tokens` : ""}.`,
+        impact: overkill.reduce((a, r) => a + save(r), 0) });
+    }
+    let promptUsd = 0, cacheCeiling = 0;
+    for (const r of priced) {
+      const line = ((r.api_bill || {}).lines || []).find((l) => /input/i.test(l.label));
+      const p = (r.price || {}).chosen || {};
+      if (!line) continue;
+      promptUsd += line.usd;
+      if (p.cached_input_usd_per_mtok && p.input_usd_per_mtok) cacheCeiling += line.usd * (1 - p.cached_input_usd_per_mtok / p.input_usd_per_mtok);
+    }
+    const fp = bundle.fingerprints;
+    const cacheSeen = fp && (fp.routes || []).some((x) => amt(x.cached_input_tokens_per_month) > 0);
+    if (cacheCeiling > 0 && !cacheSeen) {
+      exposures.push({ sev: "high", title: "Every prompt billed at full price",
+        text: `${usd(promptUsd)} a month goes on prompt tokens and your logs show no cached reads. Repeated prompt prefixes bill at a discount when they're cached.`,
+        impact: cacheCeiling, ceiling: true });
+    }
+    const untraced = (fp && fp.unmatched && fp.unmatched.traffic_without_detection) || [];
+    if (untraced.length) {
+      const key = (p, m, s) => `${p}|${m}|${s}`;
+      const spendOf = new Map(priced.map((r) => [key(r.route.provider, r.route.model, r.route.service), r.api_cost_usd_per_month.p50]));
+      const allReq = (fp.routes || []).reduce((a, r) => a + amt(r.requests_per_month), 0);
+      const reqs = untraced.reduce((a, u) => a + (u.requests_per_month || 0), 0);
+      exposures.push({ sev: "high", title: "Spend no code owns",
+        text: `${plural(untraced.length, "route")} carry ${share(reqs, allReq)} of your traffic, yet the code scan found nothing that calls them: no owner to ask, nothing to review.`,
+        impact: untraced.reduce((a, u) => a + (spendOf.get(key(u.provider, u.model, u.service)) || 0), 0), exposed: true });
+    }
+    const byProvider = new Map();
+    for (const r of priced) byProvider.set(r.route.provider, (byProvider.get(r.route.provider) || 0) + r.api_cost_usd_per_month.p50);
+    const [topProvider, topSpend] = [...byProvider.entries()].sort((a, b) => b[1] - a[1])[0] || [];
+    if (topProvider && topSpend / spend >= 0.8) {
+      const pname = PROVIDER_NAMES[topProvider] || topProvider;
+      exposures.push({ sev: "medium", title: `${pname} carries ${share(topSpend, spend)} of the bill`,
+        text: `A price rise, an outage or a rate limit at ${pname} reaches every route at once. Nothing is set up to fail over.`,
+        impact: topSpend, exposed: true });
+    }
+    if (fp && (fp.routes || []).length) {
+      const spiky = fp.routes.reduce((b, r) => (amt(r.peak_to_mean) > amt(b.peak_to_mean) ? r : b), fp.routes[0]);
+      if (amt(spiky.peak_to_mean) > 3) {
+        exposures.push({ sev: "medium", title: `Traffic spikes to ${amt(spiky.peak_to_mean).toFixed(1)}× its average`,
+          text: `${spiky.service || spiky.model} bursts far above its mean rate. Shared rate limits throttle the busiest minute first, and capacity sized for the average falls over.` });
+      }
+    }
+    const unpriced = roi.routes.filter((r) => !r.api_cost_usd_per_month);
+    if (unpriced.length) {
+      exposures.push({ sev: "low", title: "Spend Orbis couldn't price",
+        text: `${listJoin(unpriced.map((r) => routeParts(r.name).svc))}: ${plain(unpriced[0].reason)}.` });
+    }
+    const SEV = { critical: "Critical", high: "High", medium: "Medium", low: "Low" };
+    const exposureList = el("ol", { class: "pv-exposures" }, exposures.map((x) => el("li", { class: `sev-${x.sev}` },
+      el("span", { class: `pv-sev ${x.sev}`, text: SEV[x.sev] }),
+      el("div", { class: "pv-exp-body" }, el("strong", { text: x.title }), el("p", { text: x.text })),
+      x.impact ? el("span", { class: "pv-exp-impact" }, el("b", { text: `${x.ceiling ? "up to " : ""}${usdk(x.impact)}` }), el("small", { text: x.exposed ? "a month exposed" : "a month" })) : el("span"))));
+
+    // the bill: prompts against answers
+    let tin = 0, tout = 0;
+    for (const r of priced) for (const l of ((r.api_bill || {}).lines || [])) { if (/input/i.test(l.label)) tin += l.usd; else if (/output/i.test(l.label)) tout += l.usd; }
+
+    // breakeven for your own GPUs, route by route
+    const beRows = priced.filter((r) => r.breakeven_tokens_per_day && r.breakeven_tokens_per_day.p50 && r.tokens_per_day).map((r) => {
+      const ratio = r.tokens_per_day / r.breakeven_tokens_per_day.p50, p = routeParts(r.name);
+      return { label: p.svc, sub: p.model, value: ratio, tone: ratio >= 1 ? "hot" : "muted", text: `${Math.round(ratio * 100)}%`,
+        tip: `${r.name}: ${big(r.tokens_per_day)} tokens a day against a typical break-even of ${big(r.breakeven_tokens_per_day.p50)}` };
+    }).sort((a, b) => b.value - a.value);
+
+    // what free calculators leave out, on the biggest route
+    const big1 = [...priced].sort((a, b) => b.api_cost_usd_per_month.p50 - a.api_cost_usd_per_month.p50)[0];
+    const steps = (big1 && big1.calculator_spread) || [];
+    const first = steps.length ? steps[0].breakeven_tokens_per_day : null, last = steps.length ? steps[steps.length - 1].breakeven_tokens_per_day : null;
+
+    return el("div", { class: "pv-grid" },
+      hero,
+      pvKpis([
+        { label: "Monthly API spend", value: usd(spend), sub: `${plural(roi.routes.length, "route")} · ${PROVIDER_NAMES[topProvider] || topProvider || ""}` },
+        { label: "Leaking every month", value: usd(leak), sub: `${share(leak, spend)} of the bill`, hot: true, tip: `Typical case. Cautious ${usd(leakLo)}, best ${usd(leakHi)} a month.` },
+        { label: "Gone in a year", value: usdk(leak * 12), sub: "if nothing changes" },
+        { label: "Routes leaking", value: `${leaking.length} of ${roi.routes.length}`, sub: unpriced.length ? `${unpriced.length} couldn't be priced` : "every route priced" },
+        { label: "Bill after the fix", value: usd(spend - leak), sub: `${share(leak, spend)} lower` },
+        { label: "Odds it pays off", value: `${Math.round(chance * 100)}%`, sub: "of 2,000 simulated months" },
+      ]),
+      leak > 0 ? pvCard("The next 12 months", "money out, staying against switching", pvCumulative(spend, spend - leak, leakLo, leakHi), 4) : null,
+      pvCard("Will it pay off?", null, el("div", { class: "pv-payoff" },
+        pvGauge(chance, `${Math.round(chance * 100)}%`, "of simulated months save money"),
+        el("dl", { class: "pv-mini" },
+          el("dt", { text: "Cautious month" }), el("dd", { text: usd(leakLo) }),
+          el("dt", { text: "Typical month" }), el("dd", { class: "hot", text: usd(leak) }),
+          el("dt", { text: "Good month" }), el("dd", { text: usd(leakHi) }))), leak > 0 ? 2 : 6),
+      exposures.length ? pvCard("What's exposed", `${plural(exposures.length, "finding")}, worst first`, exposureList, 6, "pv-exposure-card") : null,
+      pvCard("Where it leaks", "today against the cheapest alternative, a month", pvPairs(priced.map((r) => {
+        const b = best(r), p = routeParts(r.name), after = b ? b[1].cost_usd_per_month.p50 : r.api_cost_usd_per_month.p50;
+        return { label: p.svc, sub: p.model, before: r.api_cost_usd_per_month.p50, after,
+          text: after < r.api_cost_usd_per_month.p50 ? `−${usdk(r.api_cost_usd_per_month.p50 - after)}` : "no saving",
+          tip: `${r.name}: ${usd(r.api_cost_usd_per_month.p50)} today, ${usd(after)} on ${b ? plain(b[1].label) : "the API"}` };
+      }).sort((a, b) => (b.before - b.after) - (a.before - a.after))), 4),
+      tin + tout > 0 ? pvCard("Your bill is mostly prompt", null, pvDonut([
+        { label: "Prompt tokens", value: tin, tone: "hot", text: usdk(tin) },
+        { label: "Answer tokens", value: tout, tone: "ink", text: usdk(tout) }], share(tin, tin + tout), "pays for prompts"), 2) : null,
+      beRows.length ? pvCard("Past break-even for your own GPUs?", "today's volume as a share of the typical break-even", el("div", {},
+        pvBars(beRows, { max: Math.max(1.25, ...beRows.map((r) => r.value)) * 1.05, marker: 1, markerLabel: "break-even" }),
+        el("p", { class: "pv-note", text: pastBe.length ? `${plural(pastBe.length, "route")} already past it. Hosted endpoints have no threshold: they're cheaper from the first token.` : "None past it yet. Hosted endpoints have no threshold: they're cheaper from the first token." })), 3) : null,
+      steps.length ? pvCard("What free calculators leave out", `break-even on ${routeParts(big1.name).svc}`, el("div", {},
+        pvBars(steps.map((s, i) => ({ label: CALC_STEP(s.assumptions), tip: plain(s.assumptions), value: s.breakeven_tokens_per_day || 0,
+          tone: i === steps.length - 1 ? "hot" : "muted", text: s.breakeven_tokens_per_day == null ? "never" : `${big(s.breakeven_tokens_per_day)}/day` }))),
+        first && last ? el("p", { class: "pv-note", text: `The real break-even is ${Math.round(last / first)}× what a GPU-only calculator says. That's the gap that sinks self-hosting plans.` }) : null), 3) : null);
+  }
+
+  // ---- Phase 4: the way out
+
+  function pvShortlist(bundle, byStage) {
+    const sl = bundle.shortlist && bundle.shortlist.shortlist;
+    if (!sl || !sl.groups.length) return pvEmpty("Run Shortlisted to rank every way out of today's bill.");
+    const lock = bundle.lock && bundle.lock.lock;
+    const recOf = (g) => g.candidates.find((c) => g.recommendation && c.id === g.recommendation.candidate_id);
+    const baseOf = (g) => g.candidates.find((c) => c.kind === "frontier_api");
+    const today = sl.groups.reduce((a, g) => a + ((baseOf(g) || {}).cost_usd_per_month || { total: { p50: 0 } }).total.p50, 0);
+    const after = sl.groups.reduce((a, g) => { const r = recOf(g) || baseOf(g); return a + (r ? r.cost_usd_per_month.total.p50 : 0); }, 0);
+    const offers = Math.max(...sl.groups.map((g) => (g.considered || {}).offers || 0));
+    const providers = Math.max(...sl.groups.map((g) => (g.considered || {}).providers || 0));
+    const g0 = sl.groups[0], rec0 = recOf(g0);
+    const parity = g0.candidates.filter((c) => c.kind !== "frontier_api" && atParity(c)).length;
+    if (!pvShortlist.group || !sl.groups.some((g) => g.workload === pvShortlist.group)) pvShortlist.group = g0.workload;
+    const g = sl.groups.find((x) => x.workload === pvShortlist.group);
+
+    const decision = lock ? el("div", { class: `pv-decision${lock.verified ? "" : " bad"}` },
+      el("span", { class: "pv-decision-mark", "aria-hidden": "true" }, icon("0 0 16 16", "", lock.verified ? "M3.5 8.5 6.5 11.5 12.5 4.5" : "M8 2.5 14 13H2ZM8 6.5v3M8 11.3v.01")),
+      el("div", {}, el("strong", { text: `Locked: ${lock.record.decision.model} on ${lock.record.decision.provider}` }),
+        el("p", { text: `${usd(lock.record.decision.cost_usd_per_month.total.p50)} a month · ${lock.verified ? "signed and verified" : "signature does not verify"} · ${formatDate(lock.record.locked_at)}` })))
+      : rec0 ? el("div", { class: "pv-decision open" },
+        el("div", {}, el("strong", { text: `Recommended: ${rec0.model} on ${rec0.provider}` }), el("p", { text: `${usd(rec0.cost_usd_per_month.total.p50)} a month · nothing locked yet` })),
+        el("button", { class: "pv-cta small", type: "button", disabled: !(byStage.locked && byStage.locked.can_start), onclick: async () => {
+          if (!confirm(`Lock ${rec0.model} on ${rec0.provider}? This writes a signed decision record.`)) return;
+          await startStage(byStage.locked, { candidate_id: rec0.id });
+        } }, "Lock it")) : null;
+
+    const options = g.candidates.filter((c) => c.kind !== "frontier_api").sort((a, b) => a.cost_usd_per_month.total.p50 - b.cost_usd_per_month.total.p50);
+    const base = baseOf(g), rec = recOf(g);
+    const rows = [...options.slice(0, 7), ...(base ? [base] : [])].map((c) => ({
+      label: c.kind === "frontier_api" ? `${c.model} · today` : `${c.model} · ${c.provider}`,
+      sub: c.kind === "frontier_api" ? "staying on the API" : OPTION_LABEL(c),
+      lo: c.cost_usd_per_month.total.p10, mid: c.cost_usd_per_month.total.p50, hi: c.cost_usd_per_month.total.p90,
+      tone: c.kind === "frontier_api" ? "ink" : rec && c.id === rec.id ? "hot" : "muted",
+      text: usdk(c.cost_usd_per_month.total.p50),
+      tip: `${c.model} on ${c.provider}: ${usd(c.cost_usd_per_month.total.p50)} a month, range ${range(c.cost_usd_per_month.total)}` }));
+    const tabs = sl.groups.length > 1 ? el("div", { class: "pv-tabs", role: "group", "aria-label": "Workload" }, sl.groups.map((x) => el("button", {
+      type: "button", "aria-pressed": String(x.workload === g.workload), onclick: () => { pvShortlist.group = x.workload; renderPhases(); } }, `${x.frontier_model} traffic`))) : null;
+    const hvo = g.hosted_vs_own;
+    return el("div", { class: "pv-grid" },
+      pvKpis([
+        { label: "Options priced", value: fmt(offers), sub: `across ${plural(providers, "provider")}` },
+        { label: "Recommended", value: rec0 ? rec0.model : "Stay", sub: rec0 ? rec0.provider : "on the API" },
+        { label: "Bill after", value: usd(after), sub: `was ${usd(today)}` },
+        { label: "Saved every month", value: usd(today - after), sub: `${share(today - after, today)} less`, hot: today - after > 0,
+          tip: "A little more than the leak in Phase 3: here routes on the same model share one endpoint, so the integration cost counts once instead of per route." },
+        { label: "Match today's quality", value: String(parity), sub: `options for ${g0.frontier_model} traffic` },
+      ]),
+      decision ? el("div", { class: "span-6" }, decision) : null,
+      pvCard("Every way out, by monthly cost", g.workload ? plain(g.workload) : null, el("div", {}, tabs, pvLadder(rows),
+        el("div", { class: "pv-key" }, el("span", { class: "k hot", text: "recommended" }), el("span", { class: "k ink", text: "today" }), el("span", { class: "k whisker", text: "likely range" }))), 4),
+      hvo && hvo.available ? pvCard("Hosted or your own GPUs?", null, el("div", { class: "pv-versus" },
+        el("div", { class: "pv-vs hot" }, el("small", { text: "Hosted" }), el("b", { text: usdk(hvo.hosted.usd_per_month) }), el("span", { text: hvo.hosted.candidate })),
+        el("div", { class: "pv-vs" }, el("small", { text: "Your own GPUs" }), el("b", { text: usdk(hvo.own.usd_per_month) }), el("span", { text: plain(hvo.own.candidate) })),
+        el("p", { class: "pv-note", text: hvo.crossover && hvo.crossover.p50 ? `Your own GPUs only win above about ${Math.round(hvo.crossover.p50)}× today's volume. Until then, hosted is the cheaper way out.` : plain(hvo.text) })), 2) : null);
+  }
+  // the calculator steps, said short; the full wording on hover
+  const CALC_STEP = (t) => (/one GPU/i.test(t) ? "One GPU, flat out" : /redundan|headroom/i.test(t) ? "+ spare capacity"
+    : /engineer|on-call/i.test(t) ? "+ engineers, on-call" : /burst|utiliz|Orbis/i.test(t) ? "+ real-world use · Orbis" : plain(t));
+  const OPTION_LABEL = (c) => (c.kind === "managed_endpoint" ? "hosted, per token" : c.acquisition === "serverless" ? "serverless GPUs"
+    : `${ACQ_WORDS[c.acquisition] || c.acquisition}${(c.hardware || []).length ? ` · ${c.hardware.map((h) => `${h.tp}× ${h.gpu}`).join(" + ")}` : ""}`);
+
+  // ---- Phase 5: prove it before anything moves
+
+  function pvMeasure(bundle) {
+    const plan = bundle.registration && bundle.registration.plan;
+    if (!plan) return pvEmpty("Lock an option in Phase 4, then run Registered to plan the measurement.");
+    const b = plan.benchmark || {}, s = plan.selected || {}, hw = (plan.hardware || [])[0];
+    const pts = b.load_points || ((b.pools || [])[0] || {}).load_points || [];
+    const gpuHours = (b.pools || []).reduce((a, p) => a + (p.gpu_hours || 0), 0);
+    const minutes = pts.reduce((a, p) => a + (p.duration_min || 0), 0), reqs = pts.reduce((a, p) => a + (p.requests || 0), 0);
+    const owned = s.acquisition === "buy";
+    const where = hw ? `${owned ? "your own " : ""}${hw.gpu}${hw.instance_type ? ` · ${hw.instance_type}` : ""}` : s.provider;
+    const stake = plan.cost && plan.cost.saving_vs_api_usd_per_month ? plan.cost.saving_vs_api_usd_per_month.p50 : null;
+    const checks = (plan.constraints && plan.constraints.checks) || [];
+    const CHECK = { pass: ["good", "Passes"], fail: ["critical", "Fails"], unknown: ["neutral", "Pending"] };
+    return el("div", { class: "pv-grid" },
+      pvKpis([
+        { label: "Cost to find out", value: b.quote_usd ? usdc(b.quote_usd) : "$0", hot: true,
+          sub: b.kind === "probe" ? "one short probe" : owned ? `on GPUs you own · ${gpuHours.toFixed(2)} GPU-hours` : `${gpuHours.toFixed(2)} GPU-hours` },
+        { label: "Run time", value: `${minutes.toFixed(1)} min`, sub: `${plural(pts.length, "load level")}` },
+        { label: "Requests sent", value: fmt(reqs), sub: "replayed from your own traffic" },
+        stake != null ? { label: "What it protects", value: usdk(stake), sub: "a month of saving" } : null,
+        { label: "Status", value: plan.measured ? "Measured" : "Not run yet", sub: plan.measured ? "the estimate is replaced" : "estimates until then" },
+      ]),
+      pts.length ? pvCard("The load plan", "requests a second at each level", pvBars(pts.map((p, i) => ({
+        label: p.label.replace(/: where it breaks$/, ""), sub: i === pts.length - 1 ? "where it breaks" : null, value: p.rps, tone: i === pts.length - 1 ? "hot" : "ink",
+        text: `${p.rps.toFixed(1)}/s · ${p.duration_min} min` }))), 4) : null,
+      pvCard("On trial", s.replaces ? `replacing ${s.replaces}` : null, el("dl", { class: "pv-mini wide" },
+        el("dt", { text: "Model" }), el("dd", { text: s.model || "n/a" }),
+        el("dt", { text: "Where" }), el("dd", { text: where || "n/a" }),
+        el("dt", { text: "Size" }), el("dd", { text: s.params_total_b ? `${s.params_total_b}B${s.mixture_of_experts ? ` · ${s.params_active_b}B active` : ""}` : "n/a" }),
+        el("dt", { text: "Context" }), el("dd", { text: s.context_tokens ? `${fmt(s.context_tokens)} tokens` : "n/a" }),
+        el("dt", { text: "License" }), el("dd", { text: s.license || "n/a" })), 2),
+      checks.length ? pvCard("What it has to pass", null, el("ul", { class: "pv-checks" }, checks.map((c) => {
+        const [cls, word] = CHECK[c.status] || ["neutral", c.status];
+        return el("li", {}, el("span", { text: c.label }), el("small", { text: c.limit != null ? `limit ${fmt(c.limit)} ${c.unit || ""}` : "" }), el("span", { class: `pill ${cls}`, text: word }));
+      })), 6) : null);
+  }
+
+  // ---- Phase 6: how to run it
+
+  // The same deployment four ways, one tab each: what it runs, copy it, download it.
+  const QUICK_ICONS = {
+    server: "M3 3h10v4.5H3ZM3 8.5h10V13H3ZM5.5 5.25h.01M5.5 10.75h.01M8 5.25h3M8 10.75h3",
+    docker: RES_GLYPHS.registry,
+    kubernetes: RES_GLYPHS.k8s,
+    fleet: RES_GLYPHS.vpc,
+  };
+  function pvQuickStart(dep, res) {
+    const L = dep.launch, fleet = L.fleet || {};
+    const tabs = [
+      { key: "server", title: "Server", sub: "vLLM, one replica", text: L.vllm, file: "serve.sh",
+        about: `Starts one replica of ${res.model} on this machine's GPUs and serves an OpenAI-compatible API on port 8000.` },
+      { key: "docker", title: "Docker", sub: "one container", text: L.docker, file: "docker-run.sh",
+        about: "The same server in a container: nothing to install but Docker and the GPU driver." },
+      { key: "kubernetes", title: "Kubernetes", sub: `${plural(dep.safe_replicas, "replica")}${dep.autoscale ? `, autoscaled from ${dep.autoscale_min}` : ""}`, text: L.kubernetes, file: "deployment.yaml",
+        about: `A Deployment and Service for the full fleet. Apply it with kubectl apply -f deployment.yaml.` },
+      { key: "fleet", title: "Cloud servers", sub: fleet.instances ? `${fleet.instances} × ${fleet.instance_type}` : "startup script", text: L.startup_script, file: "startup.sh",
+        about: `The ${L.startup_script_title || "startup script"}${fleet.replicas_per_instance ? `: ${plural(fleet.replicas_per_instance, "replica")} on each server` : ""}. Paste it as the server's user data.` },
+    ].filter((t) => t.text);
+    if (!tabs.length) return null;
+    if (!tabs.some((t) => t.key === pvQuickStart.tab)) pvQuickStart.tab = tabs[0].key;
+    const panel = el("div", { class: "pv-qs-panel", role: "tabpanel" });
+    const bar = el("div", { class: "pv-qs-tabs", role: "tablist", "aria-label": "Quick start" });
+    const show = (t) => {
+      pvQuickStart.tab = t.key;
+      for (const b of bar.children) b.setAttribute("aria-selected", String(b.dataset.key === t.key));
+      panel.replaceChildren(
+        el("div", { class: "pv-qs-head" },
+          el("div", {}, el("strong", { text: t.title }), el("p", { text: t.about })),
+          el("div", { class: "pv-qs-actions" },
+            el("button", { class: "button small", type: "button", onclick: () => copyText(t.text).then(() => toast(`${t.title} copied`)) },
+              icon("0 0 16 16", "", "M5.5 5.5h7v7h-7ZM3.5 10.5v-7h7"), "Copy"),
+            el("button", { class: "button small", type: "button", onclick: () => {
+              const a = el("a", { href: URL.createObjectURL(new Blob([t.text.endsWith("\n") ? t.text : `${t.text}\n`], { type: "text/plain" })), download: t.file });
+              document.body.append(a); a.click(); a.remove(); setTimeout(() => URL.revokeObjectURL(a.href), 1000);
+            } }, icon("0 0 16 16", "", "M8 2.5v8M4.5 7 8 10.5 11.5 7M3 13h10"), t.file))),
+        el("pre", { class: "pv-qs-code", translate: "no" }, el("code", { text: t.text })));
+    };
+    for (const t of tabs) {
+      bar.append(el("button", { class: "pv-qs-tab", type: "button", role: "tab", "data-key": t.key, "aria-selected": "false", onclick: () => show(t) },
+        el("span", { class: "pv-qs-icon", "aria-hidden": "true" }, icon("0 0 16 16", "", QUICK_ICONS[t.key])),
+        el("span", { class: "pv-qs-label" }, el("b", { text: t.title }), el("small", { text: t.sub }))));
+    }
+    show(tabs.find((t) => t.key === pvQuickStart.tab));
+    return pvCard("Quick start", `${res.hf_id || res.model} downloads from Hugging Face on first start`, el("div", { class: "pv-qs" },
+      bar, panel, L.note ? el("p", { class: "pv-qs-note", text: plain(L.note) }) : null), 6);
+  }
+
+  function pvSize(bundle) {
+    const res = bundle.simulation && bundle.simulation.result;
+    if (!res) return pvEmpty("Run Simulated to size and configure the locked option.");
+    const lock = bundle.lock && bundle.lock.lock, plan = bundle.registration && bundle.registration.plan;
+    if (!res.available) {
+      const d = lock && lock.record.decision;
+      return el("div", { class: "pv-grid" },
+        el("section", { class: "pv-hero calm span-6" }, el("div", { class: "pv-hero-main" },
+          el("p", { class: "pv-hero-eyebrow", text: "Nothing to size" }),
+          el("p", { class: "pv-hero-line big", text: d ? `${d.model} on ${d.provider} runs per token: no GPUs, no replicas, no batch limits to set.` : plain(res.reason) }),
+          el("p", { class: "pv-hero-meta", text: "Switch the model your gateway calls, keep your prompts, and watch the bill drop." }))),
+        d ? pvKpis([
+          { label: "New monthly bill", value: usd(d.cost_usd_per_month.total.p50), sub: `range ${range(d.cost_usd_per_month.total)}` },
+          plan && plan.cost && plan.cost.saving_vs_api_usd_per_month ? { label: "Saved every month", value: usd(plan.cost.saving_vs_api_usd_per_month.p50), sub: "against today", hot: true } : null,
+          { label: "GPUs to run", value: "0", sub: "the provider runs them" },
+          { label: "How you pay", value: "Per token", sub: "nothing reserved, nothing idle" },
+        ]) : null);
+    }
+    if (res.refused) return pvEmpty(`No setting meets your requirements: ${plain(res.refusal.reason)}. The fixes are under Workings.`);
+    const dep = res.deployment, r = res.roi || {}, cost = r.deployment_usd_per_month || {};
+    const saving = r.saving_usd_per_month ? r.saving_usd_per_month.safe : null;
+    return el("div", { class: "pv-grid" },
+      pvKpis([
+        { label: "Deploy", value: `${dep.safe_replicas * (dep.tp || 1)} × ${res.gpu}`, sub: `${plural(dep.safe_replicas, "replica")} of ${plural(dep.tp || 1, "GPU")} · ${res.model} · ${dep.precision}` },
+        { label: "Monthly cost", value: usd(cost.p50), sub: cost.p10 != null ? `range ${range(cost)}` : "" },
+        r.api_today_usd_per_month != null ? { label: "Today on the API", value: usd(r.api_today_usd_per_month), sub: "for the same traffic" } : null,
+        saving != null ? { label: saving >= 0 ? "Saved every month" : "Costs more", value: usd(Math.abs(saving)), sub: "at the safe size", hot: saving > 0 } : null,
+        { label: "Batch limit", value: String(dep.per_replica ? dep.per_replica.max_batch : "n/a"), sub: "sequences per replica" },
+      ]),
+      dep.launch ? pvQuickStart(dep, res) : null,
+      (res.scenarios || []).length ? pvCard("Sized for", "replicas and cost as traffic changes", pvBars(res.scenarios.map((x) => ({
+        label: x.label, sub: `${x.safe_replicas} replicas · ${x.gpus} GPUs`, value: x.cost_usd_per_month.p50, tone: "ink", text: usdk(x.cost_usd_per_month.p50) }))), 6) : null);
+  }
+
+  function phasesContent(project, rail, runs, detections, bundle = {}) {
     const byStage = Object.fromEntries(rail.map((st) => [st.stage, st]));
     const labels = Object.fromEntries(rail.map((st) => [st.stage, st.label]));
-    const current = PHASES.find((ph) => ph.n === phases.selected)
-      || (byStage.discovered.status !== "complete" ? PHASES[0] : null)
-      || PHASES.find((ph) => ph.n > 1 && ph.stages.some((st) => byStage[st].status !== "complete")) || PHASES[0];
-    const list = el("ol", { class: "phase-list", "aria-label": "Phases" }, PHASES.map((ph) => el("li", {},
-      el("button", {
-        class: "phase-row", type: "button", "aria-current": ph === current ? "true" : "false",
-        onclick: () => { phases.selected = ph.n; syncHash(); renderPhases(); },
-      },
-        el("span", { class: "number", text: String(ph.n) }),
-        el("span", { class: "name", text: ph.title }),
-        el("span", { class: "states" }, ph.stages.map((st) => (ph.stages.length > 1
-          ? el("span", {}, `${byStage[st].label} `, stateBadge(phaseState(byStage[st])))
-          : stateBadge(phaseState(byStage[st])))))))));
-    const card = current.n === 1 ? discoveryCard(current, byStage.discovered, detections)
-      : phaseCard(current, byStage, runs, labels);
-    return el("div", { class: "phases-inner" },
+    const current = SHOWN_PHASES.find((ph) => ph.n === phases.selected)
+      || (byStage.discovered.status !== "complete" ? SHOWN_PHASES[0] : null)
+      || SHOWN_PHASES.find((ph) => ph.n > 1 && ph.stages.some((st) => byStage[st].status !== "complete"))
+      || SHOWN_PHASES[SHOWN_PHASES.length - 1];
+    return el("div", { class: "phases-inner pv" },
       el("div", { class: "phases-head" },
         el("div", {}, el("h2", { class: "phases-title", text: project.name, translate: "no" }),
-          el("p", { class: "phases-sub", text: project.repo_url || "A local checkout", translate: "no" })),
-        el("p", { class: "phases-sub", text: "Each phase needs the one before it. Re-running a phase marks the later ones stale." })),
-      el("div", { class: "phases-grid" }, list, card));
+          el("p", { class: "phases-sub", text: project.repo_url || "A local checkout", translate: "no" }))),
+      journeyBar(byStage, current, bundle, detections),
+      el("article", { class: "pv-phase", "aria-labelledby": "pv-phase-title" },
+        pvHead(current, byStage, labels),
+        pvDashboard(current, byStage, bundle, detections),
+        pvWorkings(current, byStage, runs, labels, detections)));
   }
 
   function cardHead(ph, ...extra) {
     return el("div", { class: "phase-card-head" },
-      el("p", { class: "inspector-type", text: `Phase ${ph.n} of ${PHASES.length}` }),
+      el("p", { class: "inspector-type", text: `Phase ${ph.n} of ${SHOWN_PHASES.length}` }),
       el("h2", { class: "inspector-title", id: "phase-title", text: ph.title }), ...extra);
   }
 
@@ -2031,15 +3652,17 @@
         await startStage(s, { [s.override]: reason.value.trim() });
       } }, reason, el("button", { class: "button", type: "submit" }, "Run anyway"));
     }
+    const note = s.status === "complete" && s.available ? null : stageNote(s, ph);
+    const latest = recent[0];
     return el("section", { class: "phase-stage" },
       el("div", { class: "phase-stage-head" }, el("h3", {}, `${s.label} `, stateBadge(phaseState(s))), button),
-      el("p", { class: "phase-note", text: stageNote(s, ph) }),
+      note ? el("p", { class: "phase-note", text: note }) : null,
       override,
-      recent.length ? el("ol", { class: "phase-runs", "aria-label": `${s.label}: latest run` }, runItem(recent[0], labels, byStage)) : null,
-      recent.length > 1 ? el("details", { class: "bill subtle run-history" },
-        el("summary", {}, chevron(), el("span", { text: `Earlier runs (${recent.length - 1})` })),
-        el("ol", { class: "phase-runs", "aria-label": `${s.label}: earlier runs, newest first` },
-          recent.slice(1).map((r) => runItem(r, labels, byStage)))) : null);
+      latest ? runProblems(latest, labels, byStage) : null,
+      latest ? el("details", { class: "bill subtle run-history" },
+        el("summary", {}, chevron(), el("span", { text: `Last run ${formatDate(latest.created_at)}` })),
+        el("ol", { class: "phase-runs", "aria-label": `${s.label}: runs, newest first` },
+          recent.map((r) => runItem(r, labels, byStage)))) : null);
   }
 
   // Which of a run's recorded upstream runs are no longer the stage's current one -- derived from the run ids
@@ -2052,6 +3675,17 @@
     });
   }
 
+  // what's wrong with a run, kept in view: a replaced input, an error, a stale reason
+  function runProblems(r, labels, byStage) {
+    const outdated = outdatedUpstream(r, byStage);
+    const parts = [
+      outdated.length ? el("p", { class: "phase-stale", text: `Built on an older ${listJoin(outdated.map(([st]) => labels[st] || st))} run. ${r.status === "failed" ? "This error may no longer apply: run it again." : "Run it again to bring it up to date."}` }) : null,
+      r.error ? el("p", { class: "phase-error", text: r.error }) : null,
+      r.stale && !outdated.length ? el("p", { class: "phase-stale", text: r.stale_reason }) : null,
+    ].filter(Boolean);
+    return parts.length ? el("div", {}, parts) : null;
+  }
+
   function runItem(r, labels, byStage) {
     const key = r.stale ? "stale" : r.status === "succeeded" ? "complete" : r.status;
     const upstream = Object.entries(r.inputs.upstream_run_ids);
@@ -2060,9 +3694,7 @@
       el("div", { class: "phase-run-head" }, stateBadge(key),
         el("span", { class: "seen" }, "Run ", el("span", { class: "id", text: r.id.slice(0, 8) })),
         el("span", { class: "seen", text: `Started ${formatDate(r.created_at)}` })),
-      outdated.length ? el("p", { class: "phase-stale", text: `Used ${outdated.map(([st, id]) => `${labels[st] || st} run ${id.slice(0, 8)}`).join(", ")}, since replaced (now ${outdated.map(([st]) => `${labels[st] || st} run ${byStage[st].current_run_id.slice(0, 8)}`).join(", ")}). ${r.status === "failed" ? "This error may no longer apply: run it again against what's current." : "Run it again to reflect what's current."}` }) : null,
-      r.error ? el("p", { class: "phase-error", text: r.error }) : null,
-      r.stale && !outdated.length ? el("p", { class: "phase-stale", text: r.stale_reason }) : null,
+      outdated.length ? el("p", { class: "seen", text: `Used ${outdated.map(([st, id]) => `${labels[st] || st} run ${id.slice(0, 8)}`).join(", ")}, since replaced.` }) : null,
       el("dl", { class: "props" },
         el("dt", { text: "commit" }), el("dd", { class: "id", text: r.inputs.commit_sha ? r.inputs.commit_sha.slice(0, 12) : "none recorded" }),
         el("dt", { text: "upstream runs" }), el("dd", { class: upstream.length ? "id" : null,
@@ -2073,6 +3705,13 @@
 
   // ---------------------------------------------------------------- phase results (Stages 1-4)
 
+  // server labels carry asides in brackets ("gpt-oss-20b on darkbloom (per token, fp8)"); shown, they read as
+  // "gpt-oss-20b on darkbloom · per token, fp8". Prose keeps its words, without the brackets
+  const plain = (t) => {
+    if (typeof t !== "string") return t;
+    for (let i = 0; i < 4 && t.includes("("); i++) t = t.replace(/\s*\(([^()]*)\)/g, (m, inner) => (inner.trim() ? ` · ${inner.trim()}` : ""));
+    return t;
+  };
   const usd = (n) => (n === null || n === undefined || Number.isNaN(n) ? "n/a"
     : `$${Math.round(n).toLocaleString()}`);
   const range = (q) => (q ? `${usd(q.p10)} – ${usd(q.p90)}` : "n/a");
@@ -2199,13 +3838,12 @@
   }
 
   // Stage 2 ------------------------------------------------------------------------------
-  const TRAFFIC_KINDS = [["usage_export", "Usage or cost export (OpenAI, Anthropic, CSV)"],
-    ["gateway_logs", "Gateway logs (LiteLLM, Helicone, Portkey, Langfuse)"], ["otel_traces", "OpenTelemetry traces"]];
+  const TRAFFIC_KINDS = [["usage_export", "Usage or cost export · OpenAI, Anthropic, CSV"],
+    ["gateway_logs", "Gateway logs · LiteLLM, Helicone, Portkey, Langfuse"], ["otel_traces", "OpenTelemetry traces"]];
 
   async function fingerprintResults() {
     const doc = await api(`/api/projects/${served.project.id}/fingerprints`);
-    const out = [uploader(TRAFFIC_KINDS, "Passive: read what the system already emits. Admin keys stored under " +
-      "Credentials (openai_admin_key, anthropic_admin_key) are pulled too."),
+    const out = [uploader(TRAFFIC_KINDS, "Read from what your system already emits; nothing new to install."),
       await evidenceList(TRAFFIC_KINDS.map(([k]) => k))];
     if (!doc.run) return out;
     out.push(staleBanner({ stale: doc.run.stale, reason: doc.run.stale_reason }));
@@ -2219,11 +3857,11 @@
       el("span", { title: provenance(r.requests_per_month), text: valueText(r.requests_per_month) }),
       `${valueText(r.input_tokens_per_month)} / ${valueText(r.output_tokens_per_month)}`,
       el("span", { title: provenance(r.spend_usd_per_month), text: r.spend_usd_per_month ? usd(r.spend_usd_per_month.amount) : "not measured" }),
-      r.peak_to_mean ? `${r.peak_to_mean.amount.toFixed(1)}x${r.peak_to_mean.method === "prior" ? " (prior)" : ""}` : "n/a",
-      r.arrival_cv ? `CV ${r.arrival_cv.amount.toFixed(2)}${r.arrival_cv.amount > 1 ? ", bursty" : ""}` +
-        (r.arrival_cv.method === "prior" ? " (prior)" : "") +
-        (Object.keys(r.arrival_family_mix || {}).length ? `; ${Object.entries(r.arrival_family_mix)
-          .sort((a, b) => b[1] - a[1]).map(([f, w]) => `${f} ${Math.round(w * 100)}%`).join(", ")}` : "") : "not measured",
+      r.peak_to_mean ? `${r.peak_to_mean.amount.toFixed(1)}x${r.peak_to_mean.method === "prior" ? " · assumed" : ""}` : "n/a",
+      // a word in the cell; the fitted numbers on hover
+      r.arrival_cv ? el("span", { title: `CV ${r.arrival_cv.amount.toFixed(2)}` + (Object.keys(r.arrival_family_mix || {}).length ? ` · ${Object.entries(r.arrival_family_mix)
+          .sort((a, b) => b[1] - a[1]).map(([f, w]) => `${f} ${Math.round(w * 100)}%`).join(", ")}` : ""),
+        text: `${r.arrival_cv.amount > 1.2 ? "bursty" : r.arrival_cv.amount < 0.8 ? "steady" : "random"}${r.arrival_cv.method === "prior" ? " · assumed" : ""}` }) : "not measured",
       tierBadge(r.tier, (r.tier_reasons || []).join("; ")),
     ]))));
     out.push(section("Sources", table(["File", "Kind", "Read", "Rejected", "Notes"], doc.sources.map((src) => [
@@ -2237,7 +3875,7 @@
         el("p", { class: "phase-note", text: "Both are findings, neither is a bug: code that's never called, and traffic from code the scan didn't see." }),
         el("ul", { class: "plain" },
           (um.detected_without_traffic || []).map((d) => el("li", { text: `In code, no traffic: ${d.provider || ""} ${d.model || ""} ${d.service ? `(${d.service})` : ""}` })),
-          (um.traffic_without_detection || []).map((d) => el("li", { text: `Traffic, no code found: ${d.provider || ""} ${d.model || ""} ${d.service ? `(${d.service})` : ""}` })))));
+          (um.traffic_without_detection || []).map((d) => el("li", { text: `Traffic, no code found: ${d.provider || ""} ${d.model || ""}${d.service ? ` · ${d.service}` : ""}` })))));
     }
     return out;
   }
@@ -2258,20 +3896,19 @@
   function billDetails(bill, title = "Cost breakdown") {
     if (!bill || !(bill.lines || []).length) return null;
     const rows = bill.lines.map((l) => el("tr", {},
-      el("th", { scope: "row" }, el("span", { class: "bill-label", text: l.label }), el("span", { class: "bill-why", text: l.why })),
+      el("th", { scope: "row" }, el("span", { class: "bill-label", text: l.label }), el("span", { class: "bill-why", text: plain(l.why) })),
       el("td", { class: "num", text: usd(l.usd) })));
     const foot = [el("tr", { class: "bill-total" }, el("th", { scope: "row", text: "Typical month" }),
       el("td", { class: "num", text: usd(bill.typical_usd_per_month) }))];
     const extra = [];
     if (bill.utilization !== undefined && bill.utilization !== null) {
       extra.push(el("p", { class: "bill-note", text: `GPUs are busy about ${Math.round(bill.utilization * 100)}% of the time` +
-        (bill.idle_usd_per_month ? `: roughly ${usd(bill.idle_usd_per_month)} a month pays for idle capacity (already in the lines above).` : ".") }));
+        (bill.idle_usd_per_month ? `. About ${usd(bill.idle_usd_per_month)} a month of the total pays for idle time.` : ".") }));
     }
     if (bill.per_gpu_month) {
       const g = bill.per_gpu_month;
-      extra.push(el("p", { class: "bill-note", text: `Each owned GPU per month: ${usd(g.purchase_amortized)} purchase (amortized, less resale), ${usd(g.power)} power, ${usd(g.colocation)} colocation.` }));
+      extra.push(el("p", { class: "bill-note", text: `Each owned GPU per month: ${usd(g.purchase_amortized)} purchase, spread over its life · ${usd(g.power)} power · ${usd(g.colocation)} colocation.` }));
     }
-    extra.push(el("p", { class: "bill-note", text: `Basis: ${bill.basis}.` }));
     return el("details", { class: "bill" },
       el("summary", {}, chevron(), el("span", { text: title })),
       el("table", { class: "bill-table" }, el("tbody", {}, rows), el("tfoot", {}, foot)), ...extra);
@@ -2320,8 +3957,8 @@
     if (!rb) return null;
     return el("details", { class: "bill subtle" },
       el("summary", {}, chevron(), el("span", { text: "How these ranges are made" })),
-      el("p", { class: "bill-note", text: `Each range is ${rb.reading}.` }),
-      el("p", { class: "bill-note", text: `Varied each time: ${rb.varied.join("; ")}.` }));
+      el("p", { class: "bill-note", text: plain(`Each range is ${rb.reading}.`) }),
+      el("p", { class: "bill-note", text: plain(`Varied each time: ${rb.varied.join("; ")}.`) }));
   }
 
   const stat = (label, value, sub, ...extra) => el("div", { class: "stat" },
@@ -2337,32 +3974,34 @@
       out.push(staleBanner(freshness));
       const [cls, label] = VERDICTS[roi.verdict] || ["neutral", roi.verdict];
       const t = roi.totals || {};
-      out.push(el("div", { class: `verdict ${cls}` }, el("strong", { text: label }), el("span", { text: roi.reason }),
+      const saving = roi.routes.filter((r) => r.verdict === "evaluate_alternatives").length;
+      out.push(el("div", { class: `verdict ${cls}` }, el("strong", { text: label }),
+        el("span", { text: saving ? `${saving} of ${roi.routes.length} routes could save money.` : plain(roi.reason) }),
         t.api_usd_per_month_p50 ? el("span", { class: "verdict-figures" },
-          `Today: ${usd(t.api_usd_per_month_p50)} a month on APIs`,
-          t.saving_usd_per_month_p50 ? ` · typical saving if you switch: ${usd(t.saving_usd_per_month_p50)} a month` : "") : null,
-        el("span", { class: "seen", text: "Pre-registration: GPU throughput is an analytical estimate until a registration run measures it. Stage 4 lists the specific options." })));
+          `${usd(t.api_usd_per_month_p50)} a month on APIs today`,
+          t.saving_usd_per_month_p50 ? ` · typical saving ${usd(t.saving_usd_per_month_p50)} a month` : "") : null,
+        el("span", { class: "seen", text: "GPU speeds are estimates until Phase 5 measures them." })));
       for (const r of roi.routes) out.push(routeReport(r));
-      if ((roi.price_review || []).length) out.push(section("Prices in conflict (for review, never averaged)",
+      if ((roi.price_review || []).length) out.push(section("Prices that disagree",
         el("ul", { class: "plain" }, roi.price_review.map((p) => el("li", { text: `${p.provider} ${p.model}: sources differ by ${Math.round(p.spread_pct * 100)}%` })))));
-      if ((roi.notes || []).length) out.push(el("ul", { class: "plain notes" }, roi.notes.map((n) => el("li", { text: n }))));
+      if ((roi.notes || []).length) out.push(el("ul", { class: "plain notes" }, roi.notes.map((n) => el("li", { text: plain(n) }))));
     }
     out.push(assumptionsEditor(assumptions));
     out.push(el("details", { class: "bill section-details" },
-      el("summary", {}, chevron(), el("span", { text: "Your contracted rates (optional)" })),
-      uploader([["contracted_rates", "Contracted per-token rates (JSON or CSV)"]],
-        "Negotiated rates win over list prices. A cost export in the traffic fingerprint wins over both."),
+      el("summary", {}, chevron(), el("span", { text: "Contracted rates" })),
+      uploader([["contracted_rates", "Contracted per-token rates, JSON or CSV"]],
+        "Negotiated rates replace list prices."),
       await evidenceList(["contracted_rates", "assumptions"])));
     return out;
   }
 
   function routeReport(r) {
-    const [vcls, vlabel] = VERDICTS[r.verdict] || ["neutral", r.verdict];
+    const [vcls, vlabel] = r.verdict === "evaluate_alternatives" ? ["good", "Could save"] : VERDICTS[r.verdict] || ["neutral", r.verdict];
     const head = el("div", { class: "route-head" },
       el("h4", { class: "result-title", translate: "no", text: r.name }), el("span", { class: `pill ${vcls}`, text: vlabel }));
     if (!r.api_cost_usd_per_month) {
-      return el("section", { class: "result-section route" }, head, el("p", { class: "phase-text", text: r.reason }),
-        r.cheapest_experiment ? el("p", { class: "callout", text: `Cheapest way to find out: ${r.cheapest_experiment}.` }) : null);
+      return el("section", { class: "result-section route" }, head, el("p", { class: "phase-text", text: plain(r.reason) }),
+        r.cheapest_experiment ? el("p", { class: "callout", text: `Cheapest way to find out: ${plain(r.cheapest_experiment)}.` }) : null);
     }
     const sp = r.switch_point || {};
     const cats = r.categories || {};
@@ -2374,10 +4013,10 @@
     const summary = el("div", { class: "summary-row" },
       stat("You pay today", usd(r.api_cost_usd_per_month.p50) + " /mo",
         `${big(sp.tokens_per_day_today)} tokens a day${sp.api_usd_per_mtok != null ? ` · $${sp.api_usd_per_mtok.toFixed(2)} per million` : ""}`),
-      best ? stat("Cheapest alternative", `${range(best[1].cost_usd_per_month)} /mo`, `${CATEGORY_LABELS[best[0]]}: ${best[1].label}`,
+      best ? stat("Cheapest alternative", `${range(best[1].cost_usd_per_month)} /mo`, `${CATEGORY_LABELS[best[0]]} · ${String(best[1].label).replace(/\s*\([^()]*\)\s*$/, "")}`,
         profilePill(best[1].quality_profile, best[1].quality_estimate)) : null,
       saving ? stat(saving.p90 <= 0 ? "It would cost" : "Saving", saving.p90 <= 0 ? `${usd(-saving.p50)} more` : `${range(saving)} /mo`,
-        `cheaper in ${Math.round((best[1].cheaper_probability || 0) * 100)}% of simulations`) : null);
+        `in ${Math.round((best[1].cheaper_probability || 0) * 100)}% of simulations`) : null);
 
     // When to switch: one row per way of paying, because they pay off differently
     const be = r.breakeven_tokens_per_day || {};
@@ -2385,27 +4024,27 @@
     const rows = [];
     if (cats.managed_endpoint && sp.managed_usd_per_mtok != null && sp.api_usd_per_mtok != null) {
       const cheaper = sp.managed_usd_per_mtok < sp.api_usd_per_mtok;
-      rows.push([CATEGORY_LABELS.managed_endpoint, "paid per token, like the API: no volume threshold",
-        cheaper ? `Now, if quality holds ($${sp.managed_usd_per_mtok.toFixed(2)} vs $${sp.api_usd_per_mtok.toFixed(2)} per million)` : "Never at today's prices", null]);
+      rows.push([CATEGORY_LABELS.managed_endpoint, cheaper ? "Now, if quality holds" : "Never at today's prices",
+        `$${sp.managed_usd_per_mtok.toFixed(2)} vs $${sp.api_usd_per_mtok.toFixed(2)} per million tokens`, null]);
     }
     if (be.p50) {
-      const status = today >= (be.p90 || Infinity) ? "Now: you're past break-even even on pessimistic assumptions"
-        : today >= be.p50 ? "Now: you're past the typical break-even"
-        : today >= be.p10 ? "Borderline: you're inside the uncertain range"
-        : `At about ${sp.dedicated_multiple_of_today}x today's volume`;
+      const status = today >= (be.p90 || Infinity) ? "Now, even on cautious assumptions"
+        : today >= be.p50 ? "Now: past the typical break-even"
+        : today >= be.p10 ? "Borderline"
+        : `At about ${sp.dedicated_multiple_of_today}× today's volume`;
       const max = Math.max(be.p90 || be.p50 * 2, today) * 1.15;
       const pos = (x) => `${Math.min(100, (x / max) * 100).toFixed(1)}%`;
-      rows.push([CATEGORY_LABELS.dedicated, "a fixed monthly cost: pays off above a volume",
-        `${status} (break-even ≈ ${big(be.p50)}/day, range ${big(be.p10)}–${be.p90 ? big(be.p90) : "never"})`,
+      rows.push([CATEGORY_LABELS.dedicated, status,
+        `Break-even about ${big(be.p50)} tokens a day · range ${big(be.p10)} to ${be.p90 ? big(be.p90) : "never"}`,
         el("div", { class: "meter", role: "img", "aria-label": `Break-even ${big(be.p10)} to ${be.p90 ? big(be.p90) : "never"}, today ${big(today)}` },
           el("span", { class: "meter-zone", style: `left:${pos(be.p10)};width:calc(${pos(be.p90 || max)} - ${pos(be.p10)})` }),
           el("span", { class: "meter-mark be", style: `left:${pos(be.p50)}`, title: `typical break-even ${big(be.p50)}` }),
           el("span", { class: "meter-mark today", style: `left:${pos(today)}`, title: `today ${big(today)}` }))]);
     }
     const when = rows.length ? el("div", { class: "panel" }, el("h5", { class: "panel-title", text: "When to switch" }),
-      el("div", { class: "switch-table" }, rows.map(([name, how, answer, meter]) => el("div", { class: "switch-row" },
-        el("div", {}, el("span", { class: "cat-name", text: name }), el("span", { class: "cat-hint", text: how })),
-        el("div", {}, el("span", { class: "switch-answer", text: answer }), meter)))),
+      el("div", { class: "switch-table" }, rows.map(([name, answer, figures, meter]) => el("div", { class: "switch-row" },
+        el("div", {}, el("span", { class: "cat-name", text: name })),
+        el("div", {}, el("span", { class: "switch-answer", text: answer }), el("span", { class: "cat-hint", text: figures }), meter)))),
       rows.length > 1 && be.p50 ? el("div", { class: "meter-legend" }, el("span", { class: "lg today", text: "today" }),
         el("span", { class: "lg be", text: "typical break-even" }), el("span", { class: "lg zone", text: "break-even range" })) : null) : null;
 
@@ -2415,7 +4054,7 @@
       const s = c.saving_usd_per_month || {};
       return el("div", { class: "cat-row" },
         el("div", { class: "cat-main" }, el("span", { class: "cat-name", text: CATEGORY_LABELS[k] }),
-          el("span", { class: "cat-example", translate: "no", text: c.label })),
+          el("span", { class: "cat-example", translate: "no", text: plain(c.label) })),
         el("div", { class: "cat-figs" }, el("span", { class: "num cat-cost", text: `${range(c.cost_usd_per_month)} /mo` }),
           el("span", { class: `num cat-saving ${s.p10 > 0 ? "good" : s.p90 <= 0 ? "bad" : "mixed"}`,
             text: s.p90 <= 0 ? `costs ${usd(-s.p50)} more` : `saves ${range(s)}` })),
@@ -2425,9 +4064,9 @@
     if ((r.calculator_spread || []).length) {
       const top = Math.max(...r.calculator_spread.map((c) => c.breakeven_tokens_per_day || 0), 1);
       calc = el("div", { class: "detail-block" }, el("h5", { class: "panel-title", text: "Why free calculators disagree" }),
-        el("p", { class: "phase-note", text: "Break-even for your own GPUs, as the costs calculators usually leave out are added back:" }),
+        el("p", { class: "phase-note", text: "Your own GPUs' break-even, as each cost calculators leave out is added back." }),
         el("ol", { class: "steps" }, r.calculator_spread.map((c, i) => el("li", {},
-          el("span", { class: "step-label", text: c.assumptions }),
+          el("span", { class: "step-label", text: plain(c.assumptions) }),
           el("span", { class: "step-track" }, el("span", { class: `step-fill${i === r.calculator_spread.length - 1 ? " ours" : ""}`, style: `width:${((c.breakeven_tokens_per_day || 0) / top * 100).toFixed(1)}%` })),
           el("span", { class: "step-value num", text: c.breakeven_tokens_per_day === null ? "never" : `${big(c.breakeven_tokens_per_day)}/day` })))));
     }
@@ -2436,13 +4075,13 @@
       table(["Assumption", "Saving if low", "Saving if high", "Flips it?"], r.sensitivity.slice(0, 4).map((x) => [
         el("span", { title: x.assumption, text: x.why || x.assumption }), usd(x.saving_p50_at_low), usd(x.saving_p50_at_high), x.flips ? "yes" : "no"]))) : null;
     const details = el("details", { class: "bill more" },
-      el("summary", {}, chevron(), el("span", { text: "Details: bills, alternatives, calculators, sensitivity" })),
+      el("summary", {}, chevron(), el("span", { text: "Details" })),
       el("div", { class: "detail-block" }, el("h5", { class: "panel-title", text: "Today's bill" }), billTable(r.api_bill)),
       altRows.length ? el("div", { class: "detail-block" }, el("h5", { class: "panel-title", text: "Cheapest of each alternative" }), altRows) : null,
       calc, moves, rangeNote(r.range_basis),
-      el("ul", { class: "plain notes" }, (r.caveats || []).map((c) => el("li", { text: c }))));
+      el("ul", { class: "plain notes" }, (r.caveats || []).map((c) => el("li", { text: plain(c) }))));
     return el("section", { class: "result-section route" }, head,
-      r.cheapest_experiment ? el("p", { class: "callout", text: `Cheapest way to settle it: ${r.cheapest_experiment}.` }) : null,
+      r.cheapest_experiment ? el("p", { class: "callout", text: `Cheapest way to settle it: ${plain(r.cheapest_experiment)}.` }) : null,
       summary, when, details);
   }
 
@@ -2459,8 +4098,8 @@
       "require_no_training", "max_retention_days", "require_zero_retention", "quality_focus", "min_quality_win_rate"];
     const show = (v) => (v === null || v === undefined ? "any" : Array.isArray(v) ? (v.length ? v.join(", ") : "none") : String(v));
     return el("details", { class: "bill section-details" },
-      el("summary", {}, chevron(), el("span", { text: "Assumptions behind these numbers (editable)" })),
-      el("p", { class: "phase-note", text: "Every assumption is explicit; ranged ones are sampled across their range. Set overrides as JSON (a number fixes a ranged one), then run the stage again. Data and quality requirements filter Stage 4." }),
+      el("summary", {}, chevron(), el("span", { text: "Assumptions" })),
+      el("p", { class: "phase-note", text: "Change any of these as JSON, then run the phase again." }),
       table(["Assumption", "Value", "Range"], shown.filter((k) => k in assumptions).map((k) => {
         const v = assumptions[k];
         const ranged = v && typeof v === "object" && !Array.isArray(v);
@@ -2543,7 +4182,7 @@
     if (!job || !(job.events || []).length) return null;
     const steps = job.events.filter((e) => e.kind === "progress");
     return el("details", { class: "bill subtle" },
-      el("summary", {}, chevron(), el("span", { text: `Pipeline (${steps.length} steps)` })),
+      el("summary", {}, chevron(), el("span", { text: "Pipeline log" })),
       el("ol", { class: "plain phase-runs" }, steps.map((e) =>
         el("li", { class: "phase-run" }, el("div", { class: "phase-run-head" },
           el("span", { class: "seen", text: formatDate(e.at) }), el("span", { text: e.message }))))));
@@ -2600,9 +4239,9 @@
     out.push(section("Model",
       el("div", { class: "rt-stats" },
         stat("Model", s.model, s.hf_id || ""),
-        stat("Parameters", s.params_total_b ? `${s.params_total_b}B` : "n/a", s.mixture_of_experts ? `${s.params_active_b}B active (mixture of experts)` : "dense"),
+        stat("Parameters", s.params_total_b ? `${s.params_total_b}B` : "n/a", s.mixture_of_experts ? `${s.params_active_b}B active · mixture of experts` : "dense"),
         stat("Context window", s.context_tokens ? `${s.context_tokens.toLocaleString()} tokens` : "n/a", s.license ? `license: ${s.license}` : ""),
-        stat("Workload", s.workload || "n/a", `${big(p.traffic.requests_per_month)} requests a month`))));
+        stat("Traffic", `${big(p.traffic.requests_per_month)}`, `requests a month · ${plain(s.workload || "")}`))));
     if (p.path === "hardware") {
       out.push(gpuConfigForm(p, byStage, state, estimate));
       out.push(section(`Hardware${p.configured_by ? " (your configuration)" : " (as locked)"}: up to ${p.max_gpus} GPU${p.max_gpus === 1 ? "" : "s"} at peak`,
@@ -2630,11 +4269,11 @@
         stat("Saving vs the API", p.cost.saving_vs_api_usd_per_month ? usd(p.cost.saving_vs_api_usd_per_month.p50) : "n/a", "a month, at the middle estimate", "good"),
         p.path === "hardware"
           ? stat("Latency (estimate)", lat.e2e_p50_ms != null ? `${(lat.e2e_p50_ms / 1000).toFixed(1)} s end to end` : "n/a", `TTFT ${n1(lat.ttft_p95_ms, 0)} ms · TPOT ${n1(lat.tpot_ms)} ms${lat.meets_slo === null ? "" : lat.meets_slo ? " · meets SLO" : " · misses SLO"}`)
-          : stat("Latency", "measured by the probe", lat.source))));
+          : stat("Latency", "Not yet", "the benchmark measures it"))));
     if (p.constraints) out.push(section("Against your constraints", constraintChecks(p.constraints, "This plan"),
       el("p", { class: "phase-note", text: p.constraints.basis })));
     const b = p.benchmark;
-    const quote = el("p", { class: "callout", text: b.quote_usd != null ? `Estimated cost of the ${b.kind === "probe" ? "probe" : "registration run"}: ${usd(b.quote_usd)}. ${b.quote_basis}.` : "No quote: a price or a rate is missing." });
+    const quote = el("p", { class: "callout", text: b.quote_usd != null ? `Estimated cost of the ${b.kind === "probe" ? "probe" : "registration run"}: ${usd(b.quote_usd)}.` : "No quote: a price or a rate is missing." });
     const points = b.kind === "probe"
       ? table(["Load point", "Requests/s", "Requests", "Minutes"], b.load_points.map((r) => [r.label, n1(r.rps, 2), String(r.requests), n1(r.duration_min, 2)]))
       : (b.pools || []).map((pool) => el("div", {}, el("p", { class: "phase-note", text: `${pool.gpu}: ${n1(pool.gpu_hours, 2)} GPU-hours${pool.usd != null ? `, ${usd(pool.usd)}` : ""}` }),
@@ -3082,9 +4721,9 @@
         placeholder: hint, value: c[key] ?? "" });
       return { key, input, node: el("label", { class: "rt-field" }, el("span", {}, label, " ", pill(key)), input) };
     };
-    const nums = [num("max_budget_usd_per_month", "Monthly budget (USD)", "no limit"),
-      num("slo_ttft_ms", "Time to first token (ms)", "default"), num("slo_tpot_ms", "Time per output token (ms)", "default"),
-      num("min_throughput_rps", "Minimum throughput (requests/s)", "no limit")];
+    const nums = [num("max_budget_usd_per_month", "Monthly budget, USD", "no limit"),
+      num("slo_ttft_ms", "Time to first token, ms", "default"), num("slo_tpot_ms", "Time per output token, ms", "default"),
+      num("min_throughput_rps", "Minimum throughput, requests/s", "no limit")];
     const gpuBoxes = d.gpus.map((g) => {
       const box = el("input", { type: "checkbox", value: g, checked: c.allowed_gpus.includes(g) ? true : null });
       return { g, box, node: el("label", { class: "chip" }, box, ` ${g}`) };
@@ -3116,12 +4755,12 @@
     };
     const changed = applied && !sameConstraints(applied, c);
     const anySet = Object.values(by).includes("you");
-    return el("details", { class: "bill section-details constraints-panel", open: true },
-      el("summary", {}, chevron(), el("span", { text: `Your constraints${anySet ? "" : " (defaults)"}: what a configuration must satisfy` })),
-      el("p", { class: "phase-note", text: "Every candidate is judged against these. One that breaks a limit is never recommended; if none holds, Orbis refuses and shows how close the nearest one came. Blank means the default (or no limit). Saving doesn't re-run anything: run Registered again to apply them. Simulation judges against the same ones." }),
+    return el("details", { class: "bill section-details constraints-panel", open: changed || null },
+      el("summary", {}, chevron(), el("span", { text: anySet ? "Your constraints" : "Your constraints · defaults" })),
+      el("p", { class: "phase-note", text: "No option that breaks one is recommended. Leave a field blank for the default, then run the phase again." }),
       changed ? el("p", { class: "callout warn", text: "You've changed your constraints since this plan was produced. Run Registered again to judge against the new ones." }) : null,
       el("div", { class: "rt-controls" }, nums.map((n) => n.node)),
-      el("details", { class: "bill subtle" }, el("summary", {}, chevron(), el("span", { text: `Allowed GPUs ${by.allowed_gpus === "you" ? `(${c.allowed_gpus.length} chosen)` : "(any)"}` })),
+      el("details", { class: "bill subtle" }, el("summary", {}, chevron(), el("span", { text: `Allowed GPUs · ${by.allowed_gpus === "you" ? `${c.allowed_gpus.length} chosen` : "any"}` })),
         el("div", { class: "chips" }, gpuBoxes.map((x) => x.node))),
       el("div", { class: "rt-controls" }, lists.map((n) => n.node),
         el("label", { class: "rt-field" }, el("span", {}, "Objective ", pill("objective")), objective)),
@@ -3396,19 +5035,19 @@
       const lockClass = !lock.verified ? "critical" : lock.freshness && lock.freshness.stale ? "warn" : "good";
       out.push(el("div", { class: `verdict ${lockClass}` },
         el("strong", { text: (lock.verified ? "Locked, signature verifies" : "Locked, but the signature does NOT verify") +
-          (lock.freshness && lock.freshness.stale ? " (stale: the shortlist changed after this lock)" : "") }),
+          (lock.freshness && lock.freshness.stale ? " · stale, the shortlist changed after this lock" : "") }),
         el("span", { text: `${optionTitle(d)}: ${d.model} on ${d.provider}, ${range(d.cost_usd_per_month.total)} / month` }),
         el("span", { class: "seen id", text: `Locked ${formatDate(lock.record.locked_at)} · HMAC-SHA256 ${lock.signature.slice(0, 16)}…` })));
     }
     if (!shortlist) return out;
     out.push(staleBanner(freshness));
     if (shortlist.gate && shortlist.gate.override_reason) out.push(el("p", { class: "callout warn",
-      text: `Run past the breakeven gate (ROI-assessed said ${shortlist.gate.roi_verdict}). Reason given: ${shortlist.gate.override_reason}` }));
+      text: `Run past the breakeven gate, which said ${shortlist.gate.roi_verdict}. Reason given: ${shortlist.gate.override_reason}` }));
     const canLock = byStage.locked && byStage.locked.can_start;
     out.push(await hostingPanel(byStage));
     out.push(qualityCheckPanel(shortlist, checks));
-    for (const g of shortlist.groups) { out.push(taskPanel(g)); out.push(routingPanel(g)); out.push(flipPanel(g)); out.push(optionGroup(g, canLock, byStage)); }
-    if ((shortlist.notes || []).length) out.push(el("ul", { class: "plain notes" }, shortlist.notes.map((n) => el("li", { text: n }))));
+    for (const g of shortlist.groups) { out.push(optionGroup(g, canLock, byStage)); out.push(taskPanel(g)); out.push(routingPanel(g)); out.push(flipPanel(g)); }
+    if ((shortlist.notes || []).length) out.push(el("ul", { class: "plain notes" }, shortlist.notes.map((n) => el("li", { text: plain(n) }))));
     return out;
   }
 
@@ -3422,8 +5061,8 @@
       s.models.length ? s.models.map((m) => [el("span", { translate: "no", text: m.model }), pct(m.percentile) ? ` (${pct(m.percentile)})` : "", " "]).flat()
         : "no option on this shortlist is measured for it",
       pct(s.today_percentile) ? `${g.frontier_model}: ${pct(s.today_percentile)}` : "–"]);
-    return el("details", { class: "bill section-details", open: true },
-      el("summary", {}, chevron(), el("span", { text: `Best models for what this workload does: ${g.workload}` })),
+    return el("details", { class: "bill section-details" },
+      el("summary", {}, chevron(), el("span", { text: "Best models for this workload" })),
       el("p", { class: "phase-note", text: `${t.why}.` }),
       table(["Use case", "Best on this shortlist", "What you run today"], rows),
       el("p", { class: "phase-note", text: `${t.caveat} "Top N%" is the share of tracked models that score higher.` }));
@@ -3433,9 +5072,9 @@
   function routingPanel(g) {
     const r = g.routing;
     if (!r) return el("div");
-    const head = el("summary", {}, chevron(), el("span", { text: `Smart routing: send the easy requests to a cheaper model: ${g.workload}` }));
+    const head = el("summary", {}, chevron(), el("span", { text: "Smart routing: easy requests to a cheaper model" }));
     if (!r.available) {
-      return el("details", { class: "bill section-details", open: true }, head,
+      return el("details", { class: "bill section-details" }, head,
         el("p", { class: "callout warn", text: `No routing plan: ${r.reason}.` }),
         r.instead ? el("div", { class: "rt-stats" },
           el("div", { class: "rt-stat" }, el("span", { class: "rt-label", text: "Today" }), el("span", { class: "num rt-value", text: usd(r.today_usd_per_month) }), el("span", { class: "rt-sub", text: "per month" })),
@@ -3488,21 +5127,21 @@
         benchmarkMatrix(r),
         (r.skipped || []).length ? el("p", { class: "phase-note", text: `Not offered: ${r.skipped.join("; ")}.` }) : null,
         el("details", { class: "bill subtle rt-evidence" },
-          el("summary", {}, chevron(), el("span", { text: "Evidence: every number behind this saving" })),
+          el("summary", {}, chevron(), el("span", { text: "Evidence behind this saving" })),
           table(["Input", "Value", "Where it comes from"], evidence)),
         el("p", { class: "phase-note", text: `${r.method} ${r.assumptions.join(" ")} ${r.caveat}` })].filter(Boolean));
     };
     draw();
-    return el("details", { class: "bill section-details", open: true }, head,
-      el("p", { class: "phase-note", text: "A cascade keeps the hard share on today's model and routes the easy share to a cheaper one. How many requests can move comes from the benchmark evidence, not a preset." }),
+    return el("details", { class: "bill section-details" }, head,
+      el("p", { class: "phase-note", text: "Hard requests stay on today's model; the easy share moves to a cheaper one." }),
       body);
   }
   // What would change the pick: the traffic and price thresholds where a different option becomes the cheapest.
   function flipPanel(g) {
     const f = g.flips;
     if (!f) return el("div");
-    const head = el("summary", {}, chevron(), el("span", { text: `What would change this decision: ${g.workload}` }));
-    if (!f.available) return el("details", { class: "bill section-details", open: true }, head, el("p", { class: "phase-note", text: f.reason || "Not enough to price the what-ifs." }));
+    const head = el("summary", {}, chevron(), el("span", { text: "What would change the pick" }));
+    if (!f.available) return el("details", { class: "bill section-details" }, head, el("p", { class: "phase-note", text: plain(f.reason) || "Not enough to price the what-ifs." }));
     const name = (o) => (o.kind === "frontier_api" ? `staying on ${o.model}` : `${o.model} on ${o.provider}`);
     const rps = (v) => (v >= 10 ? v.toFixed(0) : v >= 1 ? v.toFixed(1) : v.toPrecision(2));
     const lo = Math.log10(f.horizon[0]), hi = Math.log10(f.horizon[1]);
@@ -3519,7 +5158,10 @@
       if (a === null || b === null || o === null) continue;
       const isPick = o === f.pick;
       add("rect", { x: x(a), y: y - 11, width: Math.max(x(b) - x(a), 1), height: 22, rx: 6, class: isPick ? "fl-seg pick" : "fl-seg other" });
-      if (x(b) - x(a) > 90) add("text", { x: (x(a) + x(b)) / 2, y: y + 4, class: "fl-seg-label", "text-anchor": "middle" }, name(o).slice(0, 34));
+      if (x(b) - x(a) > 90) { // as much of the name as fits its segment, about 6.5px a character
+        const room = Math.floor((x(b) - x(a) - 16) / 6.5), label = name(o);
+        add("text", { x: (x(a) + x(b)) / 2, y: y + 4, class: "fl-seg-label", "text-anchor": "middle" }, label.length > room ? `${label.slice(0, room - 1)}…` : label);
+      }
     }
     for (const t of f.traffic) {
       add("line", { x1: x(t.factor), x2: x(t.factor), y1: y - 18, y2: y + 18, class: "fl-flip" });
@@ -3537,8 +5179,8 @@
     if (!up) lines.push(el("li", { text: `No flip as traffic grows, up to ${f.horizon[1].toLocaleString()}× of today.` }));
     for (const p of f.prices) lines.push(el("li", {}, el("strong", { text: p.what === "api_falls" ? `If ${p.model}'s API price falls ${Math.abs(p.change_pct)}%: ` : `If ${p.model} on ${p.provider} gets ${p.change_pct}% more expensive: ` }),
       `${name(p.to)} costs the same.`));
-    return el("details", { class: "bill section-details", open: true }, head,
-      el("p", { class: "phase-note" }, "Pick today: ", el("strong", { text: `${name(f.pick)} at ${usd(f.pick.cost_usd_per_month)} a month` }), `. ${f.rule}.`),
+    return el("details", { class: "bill section-details" }, head,
+      el("p", { class: "phase-note" }, "Pick today: ", el("strong", { text: `${name(f.pick)} at ${usd(f.pick.cost_usd_per_month)} a month` }), "."),
       el("figure", { class: "fl-fig" }, svg, el("figcaption", { text: "Average requests per second, log scale. The bar shows which option is cheapest at each traffic level." })),
       el("ul", { class: "plain fl-list" }, lines),
       el("p", { class: "phase-note", text: `${f.method} ${f.caveat}` }));
@@ -3562,7 +5204,7 @@
       })]);
     const counts = ["Counted and matched", "", ...r.options.map((o) => `${o.parity.matching} of ${o.parity.counted}`)];
     return el("details", { class: "bill subtle rt-evidence" },
-      el("summary", {}, chevron(), el("span", { text: "Benchmarks: every suggested model beside your current one" })),
+      el("summary", {}, chevron(), el("span", { text: "Benchmarks beside your current model" })),
       table(head, [...rows, counts.map((c) => el("strong", { text: c }))], "bm-table"),
       el("p", { class: "phase-note", text: "Scores are published results (Epoch AI, BFCL), shown with the gap against your current model. Most are on a 0-100 scale; the overall capability index has its own scale. A gap counts only beyond 2 points or the benchmark's own error bars. Bold rows are counted for this workload's use cases and decide how much traffic can move; dimmed rows are shown but not counted. Green is better or on par, amber weaker, red much weaker. A dash means the model wasn't measured." }));
   }
@@ -3587,8 +5229,8 @@
   function useCasePills(c) {
     const u = c.use_cases;
     if (!u) return [];
-    return [...(u.best_for || []).slice(0, 3).map((b) => el("span", { class: "pill good", title: "Where this model ranks high among tracked models on public benchmarks", text: `best for: ${b.label.toLowerCase()}` })),
-      ...(u.weaker_at || []).slice(0, 2).map((b) => el("span", { class: "pill warn", title: "Ranks in the bottom third of tracked models on public benchmarks", text: `weaker at: ${b.label.toLowerCase()}` }))];
+    return [...(u.best_for || []).slice(0, 3).map((b) => el("span", { class: "pill good", title: "Where this model ranks high among tracked models on public benchmarks", text: `best for: ${b.label.toLowerCase().replace(/\s*\([^()]*\)/g, "")}` })),
+      ...(u.weaker_at || []).slice(0, 2).map((b) => el("span", { class: "pill warn", title: "Ranks in the bottom third of tracked models on public benchmarks", text: `weaker at: ${b.label.toLowerCase().replace(/\s*\([^()]*\)/g, "")}` }))];
   }
 
   function qualityCheckPanel(shortlist, checks) {
@@ -3638,7 +5280,7 @@
       groups));
     const measuredAny = Object.values(checks.results || {}).some((r) => r.win_rate !== undefined);
     return el("details", { class: "bill section-details qc", open: measuredAny || running.size ? true : null },
-      el("summary", {}, chevron(), el("span", { text: "Optional: spot-check quality on your own prompts" })),
+      el("summary", {}, chevron(), el("span", { text: "Spot-check quality on your own prompts" })),
       el("p", { class: "phase-note", text: "Quality figures on each option are a public prior. A spot check runs your sample prompts through a candidate and your current model and compares the answers blind. It catches big gaps; it isn't a full eval of your production calls (system prompts, tools, retrieved context), which your own eval tooling should do before you switch. Prompts go through OpenRouter to the candidate's host and your current provider." }),
       el("ol", { class: "qc-steps" }, steps));
   }
@@ -3694,8 +5336,11 @@
         quality: (c) => -((c.quality_estimate && c.quality_estimate.available) ? c.quality_estimate.win_rate : -1) }[listState.sort];
       shown.sort((a, b) => key(a) - key(b));
       const recId = g.recommendation && g.recommendation.candidate_id;
-      list.replaceChildren(...(shown.length ? shown.map((c) => optionCard(c, canLock, byStage, false, c.id === recId))
-        : [el("p", { class: "phase-note", text: "No options of this kind made the shortlist." })]));
+      const top = listState.all ? shown : shown.slice(0, 5);
+      const more = shown.length - top.length;
+      list.replaceChildren(...(shown.length ? top.map((c) => optionCard(c, canLock, byStage, false, c.id === recId))
+        : [el("p", { class: "phase-note", text: "No options of this kind made the shortlist." })]),
+        ...(more > 0 ? [el("button", { class: "text-btn", type: "button", text: `Show ${more} more`, onclick: () => { listState.all = true; draw(); } })] : []));
     };
     const chips = el("div", { class: "chips", role: "group", "aria-label": "Show" }, Object.entries(OPTION_KINDS).map(([k, label]) =>
       el("button", { class: "chip", type: "button", "aria-pressed": listState.filter === k ? "true" : "false", disabled: !counts[k],
@@ -3716,21 +5361,20 @@
       .sort((a, b) => b.quality_estimate.win_rate - a.quality_estimate.win_rate)[0];
     const verdictLine = parity.length
       ? el("p", { class: "group-summary good-text" }, el("strong", { text: `${plural(parity.length, "option")} match today's quality` }),
-        ` (rated about as good as ${g.frontier_model} or better), from ${usd(parity[0].cost_usd_per_month.total.p50)}/mo: ${parity[0].model} · ${parity[0].provider}.`)
+        `, from ${usd(parity[0].cost_usd_per_month.total.p50)} a month.`)
       : el("p", { class: "group-summary warn-text" }, el("strong", { text: "No option matches today's quality" }),
-        closest ? `. The closest is ${closest.model} (~${Math.round(closest.quality_estimate.win_rate * 100)}%); staying on the API may be the right call.` : ".");
+        closest ? `. The closest is ${closest.model} at about ${Math.round(closest.quality_estimate.win_rate * 100)}%; staying on the API may be the right call.` : ".");
     const u = g.usage || {};
     const usageLine = (u.usage || []).length ? el("p", { class: "group-summary" }, el("strong", { text: "How it's used: " }),
       el("span", { class: "chips-inline" }, usageChips(u.usage)),
       (u.effects || []).length ? ` → ${u.effects.join("; ")}.` : "") : null;
     return el("section", { class: "result-section" },
-      el("div", { class: "route-head" }, el("h4", { class: "result-title", translate: "no", text: `${g.workload}: ${g.frontier_model}` })),
+      el("div", { class: "route-head" }, el("h4", { class: "result-title", translate: "no", text: `${g.frontier_model} · ${plain(g.workload)}` })),
       recommendationLine(g), verdictLine, usageLine, hostedVsOwnPanel(g),
-      el("p", { class: "phase-note", text: `Priced ${plural(g.considered.options_priced || 0, "option")} across ${plural(g.considered.providers || 0, "provider")} and ${plural((g.considered.accelerators || []).length, "accelerator")} for ${(g.considered.models || []).join(", ")}; these are the best of them. ${g.class_reason || ""}` }),
-      reqText ? el("p", { class: "phase-note", text: `Your requirements: ${reqText} (data terms reviewed ${req.data_terms_reviewed ? formatDate(req.data_terms_reviewed) || req.data_terms_reviewed : "not yet"}). Change them under Assumptions in phase 3.` }) : null,
+      el("p", { class: "phase-note", text: `The best of ${plural(g.considered.options_priced || 0, "option")} priced across ${plural(g.considered.providers || 0, "provider")}.${reqText ? ` Requires ${reqText}.` : ""}` }),
       baseline ? optionCard(baseline, false, byStage, true) : null,
       el("div", { class: "toolbar" }, chips, sort), list, rangeNote(g.range_basis),
-      (g.notes || []).length ? el("ul", { class: "plain notes" }, g.notes.map((n) => el("li", { text: n }))) : null);
+      (g.notes || []).length ? el("ul", { class: "plain notes" }, g.notes.map((n) => el("li", { text: plain(n) }))) : null);
   }
 
 
@@ -3758,7 +5402,7 @@
       } catch (err) { toast(err.message); }
     };
     return el("details", { class: "bill section-details", open: any || null },
-      el("summary", {}, chevron(), el("span", { text: any ? "Where it may run: hosted endpoints ruled out" : "Where it may run: anywhere (hosted endpoints allowed)" })),
+      el("summary", {}, chevron(), el("span", { text: any ? "Where it may run: hosted endpoints ruled out" : "Where it may run: anywhere, hosted endpoints allowed" })),
       el("p", { class: "phase-note", text: "Hosted per-token endpoints are usually cheapest. These are the reasons a team runs its own GPUs anyway; tick any that apply and the recommendation follows." }),
       ...boxes.map((b) => b[2]),
       el("div", { class: "rt-controls" }, el("button", { class: "button small", type: "button", onclick: save }, "Save and re-assess")));
@@ -3769,7 +5413,7 @@
     if (!r) return null;
     return el("div", { class: `verdict ${r.kind === "stay_on_api" ? "neutral" : "good"}` },
       el("strong", { text: `Recommended: ${REC_WORDS[r.kind]}${r.kind === "stay_on_api" ? "" : ` · ${r.label}`}` }),
-      el("span", { text: r.why.charAt(0).toUpperCase() + r.why.slice(1) }));
+      el("span", { text: plain(r.why.charAt(0).toUpperCase() + r.why.slice(1)) }));
   }
   function costChart(curve, today) {
     const W = 560, H = 190, L = 58, R = 12, T = 12, B = 34;
@@ -3804,7 +5448,7 @@
         statBox("GPUs busy", c.own.utilization != null ? `${Math.round(c.own.utilization * 100)}%` : "n/a", "sized for your peak, with a spare")),
       el("p", { class: "phase-note", text: `${c.text.charAt(0).toUpperCase() + c.text.slice(1)}. Today: ${big(c.tokens_per_day_today)} tokens a day${cross.p50 ? `; across the assumptions the crossover is ${cross.p10 ? big(cross.p10) : "never"} tokens a day at best${cross.p90 ? `, ${big(cross.p90)} at worst` : ", never at worst"}` : ""}.` }),
       costChart(c.curve),
-      el("div", { class: "chart-legend" }, el("span", { class: "key-hosted", text: "hosted (per token)" }), el("span", { class: "key-own", text: "your own GPUs (fixed + GPUs in steps)" })),
+      el("div", { class: "chart-legend" }, el("span", { class: "key-hosted", text: "hosted, per token" }), el("span", { class: "key-own", text: "your own GPUs, in steps" })),
       section("What would make owning pay", table(["If", "Then", "Tokens a day"],
         c.levers.map((l) => [l.lever, l.text, l.tokens_per_day ? big(l.tokens_per_day) : "–"]))),
       el("p", { class: "phase-note", text: c.basis + "." }));
@@ -3831,7 +5475,7 @@
       el("div", { class: "option-top" },
         el("div", { class: "option-title" },
           el("span", { class: "option-kind", text: optionTitle(c) }),
-          el("span", { class: "option-name", translate: "no", text: baseline ? `${c.model} (what you run today)`
+          el("span", { class: "option-name", translate: "no", text: baseline ? `${c.model} · what you run today`
             : c.kind === "self_host" ? `${c.model} on ${[...new Set((c.hardware || []).map((h) => h.gpu))].join(" + ")} · ${c.provider === "quote" ? "bought server" : c.provider}`
             : `${c.model} · ${c.provider}` }),
           el("span", { class: "option-how", text: [ACQ_WORDS[c.acquisition] || c.acquisition, hw].filter(Boolean).join(" · ") })),
@@ -3856,11 +5500,11 @@
     if (!bill || !(bill.lines || []).length) return el("p", { class: "bill-note", text: "No itemized bill for this option." });
     const extra = [];
     if (bill.utilization != null) extra.push(el("p", { class: "bill-note", text: `GPUs busy about ${Math.round(bill.utilization * 100)}% of the time` +
-      (bill.idle_usd_per_month ? `; about ${usd(bill.idle_usd_per_month)} a month pays for idle capacity (included above).` : ".") }));
-    if (bill.per_gpu_month) extra.push(el("p", { class: "bill-note", text: `Per owned GPU per month: ${usd(bill.per_gpu_month.purchase_amortized)} purchase (amortized), ${usd(bill.per_gpu_month.power)} power, ${usd(bill.per_gpu_month.colocation)} colocation.` }));
+      (bill.idle_usd_per_month ? `. About ${usd(bill.idle_usd_per_month)} a month of the total pays for idle time.` : ".") }));
+    if (bill.per_gpu_month) extra.push(el("p", { class: "bill-note", text: `Each owned GPU per month: ${usd(bill.per_gpu_month.purchase_amortized)} purchase, spread over its life · ${usd(bill.per_gpu_month.power)} power · ${usd(bill.per_gpu_month.colocation)} colocation.` }));
     return el("div", {}, el("table", { class: "bill-table" },
       el("tbody", {}, bill.lines.map((l) => el("tr", {},
-        el("th", { scope: "row" }, el("span", { class: "bill-label", text: l.label }), el("span", { class: "bill-why", text: l.why })),
+        el("th", { scope: "row" }, el("span", { class: "bill-label", text: l.label }), el("span", { class: "bill-why", text: plain(l.why) })),
         el("td", { class: "num", text: usd(l.usd) })))),
       el("tfoot", {}, el("tr", { class: "bill-total" }, el("th", { scope: "row", text: "Typical month" }), el("td", { class: "num", text: usd(bill.typical_usd_per_month) })))),
       ...extra);
@@ -3924,7 +5568,12 @@
       return;
     }
     app.model = buildModel(payload);
+    infra.on = Boolean(served.graphView) && app.model.nodes.some((n) => n.sources.some((s) => sourceKey(s) === "terraform"));
+    infra.switchable = served.graphView === "toggle";
+    infra.mode = served.graphView === "infrastructure" ? "infrastructure" : "inference";
+    if (infra.on) prepareInfra(app.model);
     app.layout = new Layout(app.model.nodes, app.model.links);
+    if (infra.on) app.layout.charge = -420;
     app.selected = app.hovered = null;
     app.orbital = false;
     app.hidden = { types: new Set(), sources: new Set(), classes: new Set() };
@@ -3934,6 +5583,8 @@
     renderInference();
     renderRun();
     renderReview();
+    renderInfraControls();
+    const presenting = new URLSearchParams(location.hash.slice(1)).has("present"); // before the hash is rewritten
     const hash = readHash();
     app.hidden = hash.hidden;
     applyFilters({ reheat: false });
@@ -3946,12 +5597,16 @@
       // Most of the settling happens out of sight; the last of it plays as the page arrives.
       app.layout.settle(motionOK() ? 160 : 600);
       const target = hash.entity && app.model.byId.get(hash.entity);
-      const lead = !target && inferenceNodes().length > 0; // served: open on the inference path
+      const lead = !target && inferenceNodes().length > 0 && !(infra.on && infra.mode === "infrastructure"); // served: open on the inference path
       if (!well.hidden) { app.framed = true; if (lead) frameInference(false); else fit(false); }
       // where the inspector floats over the graph, keep the linked entity in view instead of fitting
       const overlaid = Boolean(target) && getComputedStyle(inspector).position === "fixed";
       if (target) select(target, { center: overlaid });
       if (motionOK() && !well.hidden) app.pendingFit = overlaid ? target : lead ? "inference" : true;
+      if (infra.on && presenting) {
+        app.pendingFit = false;
+        window.orbisPresentation = runPresentation().then(() => true);
+      }
       requestDraw();
     });
   }
@@ -4013,6 +5668,8 @@
     if (payload && payload.app && payload.app.phases) {
       served.phases = true;
       served.project = payload.app.project || null;
+      served.graphView = payload.app.graph_view || null;
+      served.hideRoots = Array.isArray(payload.app.graph_hide_roots) ? payload.app.graph_hide_roots : [];
       $("view-phases").hidden = false;
       $("view-phases").closest(".segmented").classList.add("has-phases");
       placeThumb(false);

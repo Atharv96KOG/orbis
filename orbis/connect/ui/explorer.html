@@ -93,6 +93,10 @@
       <h2 class="rail-heading" id="inference-heading">Inference</h2>
       <div id="inference"></div>
     </section>
+    <section class="rail-section" id="view-section" aria-labelledby="view-heading" hidden>
+      <h2 class="rail-heading" id="view-heading">View</h2>
+      <ul class="filter-list" id="view-controls"></ul>
+    </section>
     <section class="rail-section" aria-labelledby="run-heading">
       <h2 class="rail-heading" id="run-heading">This run</h2>
       <div id="run-summary"></div>
@@ -125,6 +129,16 @@
           <use href="#enso-ring" width="574" height="556" mask="url(#zen-reveal)"/>
           <g class="orb-pivot"><g class="orb"><circle cx="522.5" cy="271" r="52.2" fill="url(#orb-gradient)"/></g></g>
         </svg>
+      </div>
+      <div class="mode-switch" id="graph-mode" role="group" aria-label="Lead with" hidden>
+        <button type="button" data-mode="inference" aria-pressed="true">Inference</button>
+        <button type="button" data-mode="infrastructure" aria-pressed="false">Infrastructure</button>
+      </div>
+      <div class="module-bar" id="module-bar" hidden>
+        <button class="icon-btn round small" type="button" id="module-bar-back" aria-label="Back to the graph" title="Back (Esc)">
+          <svg viewBox="0 0 16 16" aria-hidden="true"><path d="M10 3.5 5.5 8l4.5 4.5"/></svg>
+        </button>
+        <div><p class="module-bar-name" id="module-bar-name"></p><p class="module-bar-meta" id="module-bar-meta"></p></div>
       </div>
       <canvas id="graph" role="img" aria-label="Dependency graph"></canvas>
       <div class="tooltip" id="tooltip" role="tooltip" hidden></div>

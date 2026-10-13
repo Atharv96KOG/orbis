@@ -25,6 +25,7 @@ rebinding, and it refuses a write whose Origin is another site.
 # aliases defined inside create_app() (DB, CurrentUser) from live annotations.
 import json
 import logging
+import os
 import uuid
 from collections.abc import Iterator
 from contextlib import asynccontextmanager
@@ -417,6 +418,13 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                 payload["relationships"] = [*relationships, *extra["relationships"]]
                 payload["inference"] = extra["inference"]
         payload["app"] = {"phases": True, "project": project_json(project) if project else None}
+        if os.environ.get("ORBIS_GRAPH_VIEW") in ("inference", "infrastructure", "toggle"):
+            # how the graph lays out infrastructure mapped from Terraform: the inference path first, the whole
+            # infrastructure by module, or both with a switch. Unset: the graph as it has always been drawn
+            payload["app"]["graph_view"] = os.environ["ORBIS_GRAPH_VIEW"]
+            # Terraform roots whose own node the graph leaves out, e.g. terraform:nebula/gcp/integrations/gmail
+            payload["app"]["graph_hide_roots"] = [r.strip() for r in os.environ.get("ORBIS_GRAPH_HIDE_ROOTS", "").split(",")
+                                                  if r.strip()]
         return HTMLResponse(explorer.render_explorer(payload, served=True), headers=PAGE_HEADERS)
 
     @app.get("/phases", include_in_schema=False)
