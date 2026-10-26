@@ -5,20 +5,17 @@ build-backend = "setuptools.build_meta"
 [project]
 name = "orbis"
 version = "0.1.0"
-description = "Orbis: repo-to-twin workload recommendations, and orbis-connect, a read-only infrastructure graph from AWS, Terraform and GitHub."
+description = "Orbis: discovers a system's model calls and infrastructure from its repositories (read-only), then sizes and prices where its inference should run."
 readme = "README.md"
 requires-python = ">=3.11"
-# keep in step with requirements.txt
 dependencies = [
     "tree-sitter>=0.26",
     "tree-sitter-language-pack>=0.9",
     "networkx>=3.6",
+    "numpy>=2.0",
     "scipy>=1.17",
-    "optuna>=5.0",
-    "simpy>=4.1",
     "pyyaml>=6.0",
     "boto3>=1.36",
-    "dockerfile-parse>=2.0",
     # the M0 platform (orbis/platform)
     "fastapi>=0.115",
     "uvicorn>=0.32",
@@ -45,10 +42,9 @@ include = ["orbis*"]
 "orbis.catalog" = ["seed/*.json", "reference/*.json"]
 
 [tool.ruff]
-# Lint with ruff's defaults. demo/sample_repo is input data the twin parses
-# (a stand-in customer app), and tests/fixtures/detect holds the detectors'
-# labeled repos: neither is project code.
-extend-exclude = ["demo/sample_repo", "demo/platform/agent/repo", "tests/fixtures/detect", "tests/fixtures/usage"]
+# Lint with ruff's defaults. tests/fixtures holds input data (repositories the
+# detectors and connectors read, usage exports): not project code.
+extend-exclude = ["tests/fixtures/repositories", "tests/fixtures/detect", "tests/fixtures/usage"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
