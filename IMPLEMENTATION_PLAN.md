@@ -34,7 +34,7 @@ design; that file is the progress log.
   job queue with a worker (in-process thread for local dev, separate
   `python -m orbis.worker` process in deployment) for scans, simulations,
   drift checks. Object store abstraction (local filesystem now, S3/MinIO
-  later) for raw traces, twin graphs, profiling CSVs, sim outputs.
+  later) for raw traces, System Graphs, profiling CSVs, sim outputs.
 - **Core tables:** `org, user, project, stage_run, job, job_event,
   credential, audit_log` now; `detection, traffic_source, price_observation,
   lock, registration_run, measurement, calibration, canary, drift_check,

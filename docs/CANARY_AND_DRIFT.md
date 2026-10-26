@@ -185,7 +185,6 @@ orbis/canary/      measure.py (parse, windows, buckets, rollout)   bill.py   sav
                    manifest.py   replay.py (the GPU-box tool)
 orbis/drift/       samples.py   stats.py
 orbis/platform/    canary.py   monitoring.py   drift_decision.py   (and settings.py: the webhook)
-demo/platform/canary/make_samples.py     SYNTHETIC sample files for trying both stages
 ```
 
 ## Related fix made on the way

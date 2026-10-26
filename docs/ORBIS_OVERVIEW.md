@@ -314,7 +314,19 @@ graph with every service that calls a frontier model API flagged automatically.
 of them are not in your cost allocation."* Read-only onboarding is also the industry norm for cost tools, so anything heavier loses
 deals at the security review.
 
-**How it works.** Three independent evidence layers, merged, every edge labelled with its source:
+**Access.** The customer connects the system's repositories, read-only: through the Orbis GitHub App (which Orbis refuses if it
+can write, and which yields a one-hour, one-repository token per use), with an access token for any HTTPS git host (stored
+encrypted; refused where the host says it can write), or with nothing for a public repository. Each run pins every repository's
+head commit, fetches exactly those commits into a private workspace, and never runs anything it fetched.
+
+**The System Graph.** From the same files, Orbis maps the system: the repositories; components (directories with a build or package
+marker); compose services and Kubernetes workloads, with the dependencies their files declare (`depends_on`, an env URL naming
+another workload or a Service selecting it, the code a service is built from); container images; and every Terraform root module
+found, with its blocks and references. Every edge cites the file and line it rests on, and nothing is linked on a resemblance of
+names: a URL host that matches no workload, or several, links nothing. The model calls below are laid over it, each attached to the
+component, workload, Terraform block or repository whose files hold it.
+
+**How it finds the calls.** Three independent evidence layers, merged, every edge labelled with its source:
 
 - **Code layer.** Dependency manifests (`openai`, `anthropic`, `google-genai`, LangChain, LiteLLM and so on); a versioned
   **Semgrep** ruleset for SDK call sites and raw HTTP to provider hosts; configuration and environment (API-key variables,
@@ -473,6 +485,10 @@ use and what it will cost:
 - **The benchmark plan.** Load points are the **quartiles of the customer's own hourly load curve** up to its peak, each at the
   per-replica rate it implies, with at least 200 requests per point (the count that makes a size distribution count). The GPU-hours and
   quote follow from these. A hard budget cap auto-terminates the run.
+
+**Measuring, as built.** Orbis rents no hardware itself. The plan carries the benchmark kit (what to run, at which load points, what
+it should cost); the customer runs it on the locked GPU and uploads the results (`registration_results`), and the next run marks the
+load points measured and calibrates Phase 6 from them. The design of a fully automated run follows.
 
 **The real run.** (1) **Operator-level profiling** (the simulator's MLP and attention profilers for this model on this GPU, **at the
 precision actually locked**: an FP16 profile does not transfer to FP8), cached per (model, GPU, precision, engine version) so no one
@@ -920,10 +936,8 @@ orbis/catalog/       prices, GPUs, open models, benchmarks, quality, data terms,
 orbis/economics/     Phases 3-4 maths: roofline, TCO, Monte Carlo, breakeven, allocation, shortlist, routing, flip points, constraints
 orbis/canary/        Phase 7: measurement parsing, grading and the tier, manifest, savings, trace and replay tools
 orbis/drift/         Phase 8: samples and statistics
-orbis/platform/      the application: stage machine, stages, API, jobs, evidence, credentials, migrations
-orbis/connect/       the read-only infrastructure graph and the web UI
-orbis/twin/          repository-to-graph (tree-sitter, IaC)
-demo/                sample repositories and data for trying the phases
+orbis/platform/      the application: stage machine, stages, API, jobs, repository sources, evidence, credentials, migrations
+orbis/connect/       the System Graph library (repository, Terraform, AWS, GitHub connectors) and the web UI
 docs/                design documents (below)
 ```
 
@@ -938,13 +952,13 @@ docs/                design documents (below)
 | `docs/CANARY_AND_DRIFT.md` | Phases 7 and 8 in full technical detail, with every threshold |
 | `docs/CANARY_AWS_RUNBOOK.md` | Grading the simulator on a real A100 using only AWS EC2 |
 | The product plan (PDF, "Orbis: Product & Implementation Plan") | Positioning, buyers, the nine phases, the engine decision, the trust architecture, pricing and M&V, the moat, the demo and the roadmap |
-| `ORBIS_PRODUCT_PLAN.md` | The earlier, wider framing: infrastructure decision simulator, Twin, Playground |
 
 **Running it locally**
 
 ```bash
 python3.12 -m venv .venv && .venv/bin/pip install -e '.[dev]' semgrep
-demo/platform/start.sh chatbot        # http://127.0.0.1:8008   (open /#view=phases)
+export ORBIS_CREDENTIAL_KEYS=...       # a base64 32-byte key, to store repository tokens (see the README)
+./orbis-serve                         # http://127.0.0.1:8008: create a project, connect repositories, run Discovery
 PATH=$PWD/.venv/bin:$PATH python -m pytest -q
 ```
 
