@@ -11,7 +11,9 @@
 
   function load(payload) {
     if (!payload.entities.length) {
-      showEmpty("This graph is empty",
+      if (served.phases) showEmpty("No System Graph yet",
+        "Connect this project's repositories and run Discovery: Orbis fetches them read-only and maps the system from what they declare.");
+      else showEmpty("This graph is empty",
         "The run collected no entities. reports/summary.txt in the output directory says what each connector reported.");
       return;
     }
@@ -111,10 +113,12 @@
     if (payload && payload.app && payload.app.phases) {
       served.phases = true;
       served.project = payload.app.project || null;
+      served.graphRun = payload.run ? payload.run.id : null;
       $("view-phases").hidden = false;
       $("view-phases").closest(".segmented").classList.add("has-phases");
       placeThumb(false);
       for (const e of document.querySelectorAll(".served-only")) e.hidden = false;
+      for (const e of document.querySelectorAll(".offline-only")) e.hidden = true;
     }
     if (payload) load(normalizePayload(payload)); else showEmpty();
     if (!app.model && served.phases && readHash().view === "phases") setView("phases");

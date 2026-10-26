@@ -246,7 +246,7 @@
 
   function pvHead(ph, byStage, labels) {
     const stages = ph.stages.map((st) => byStage[st]);
-    const runs = ph.n === 1 ? [] : stages.map((s) => {
+    const runs = stages.map((s) => {
       const gated = s.status === "gated";
       const button = s.stage === "locked" ? null : el("button", {
         class: "button small", type: "button", disabled: !(s.available && s.can_start) || gated,
@@ -272,7 +272,8 @@
 
   function pvDashboard(ph, byStage, bundle, detections) {
     try {
-      return ph.n === 1 ? pvDiscovery(detections)
+      return ph.n === 1 ? el("div", { class: "pv-stack" }, el("div", { class: "pv-grid" }, repositoriesPanel(bundle.sources)),
+        pvDiscovery(detections))
         : ph.n === 2 ? pvTraffic(bundle)
         : ph.n === 3 ? pvBreakeven(bundle)
         : ph.n === 4 ? pvShortlist(bundle, byStage)

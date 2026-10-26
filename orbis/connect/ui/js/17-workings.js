@@ -1,4 +1,4 @@
-  function phasesContent(project, rail, runs, detections, bundle = {}) {
+  function phasesContent(project, projects, rail, runs, detections, bundle = {}) {
     const byStage = Object.fromEntries(rail.map((st) => [st.stage, st]));
     const labels = Object.fromEntries(rail.map((st) => [st.stage, st.label]));
     const current = SHOWN_PHASES.find((ph) => ph.n === phases.selected)
@@ -8,12 +8,18 @@
     return el("div", { class: "phases-inner pv" },
       el("div", { class: "phases-head" },
         el("div", {}, el("h2", { class: "phases-title", text: project.name, translate: "no" }),
-          el("p", { class: "phases-sub", text: project.repo_url || "A local checkout", translate: "no" }))),
+          el("p", { class: "phases-sub", text: repositoriesLine(bundle.sources), translate: "no" })),
+        projectBar(project, projects)),
       journeyBar(byStage, current, bundle, detections),
       el("article", { class: "pv-phase", "aria-labelledby": "pv-phase-title" },
         pvHead(current, byStage, labels),
         pvDashboard(current, byStage, bundle, detections),
         pvWorkings(current, byStage, runs, labels, detections)));
+  }
+
+  function repositoriesLine(listing) {
+    const names = ((listing && listing.sources) || []).map((src) => src.name);
+    return names.length ? `${plural(names.length, "repository", "repositories")}: ${names.join(", ")}` : "No repositories connected yet";
   }
 
   function cardHead(ph, ...extra) {
@@ -29,15 +35,17 @@
       .filter((g) => g.calls.length);
     const frontier = groups.flatMap((g) => g.calls.filter((d) => FRONTIER.has(d.effective.provider)));
     let summary;
-    if (!run) summary = "Discovery hasn't run for this project. Start Orbis with orbis-serve to run it.";
+    if (!run) summary = "Discovery hasn't run for this project. Connect its repositories above, then run it.";
     else if (s.status === "complete") {
-      const commit = run.inputs.commit_sha ? ` on commit ${run.inputs.commit_sha.slice(0, 12)}` : "";
+      const pins = run.inputs.snapshot_ids.filter((id) => id.startsWith("repo:"));
+      const read = pins.length === 1 && run.inputs.commit_sha ? `one repository at commit ${run.inputs.commit_sha.slice(0, 12)}`
+        : plural(pins.length, "repository", "repositories");
       const found = frontier.length
         ? `It found ${plural(frontier.length, "frontier model call")}, shown in the orb's color on the graph.`
         : "It found no frontier model calls.";
-      summary = `Ran on this machine${commit}, ${formatDate(run.finished_at)}. The identity graph is its map of the system. ${found}`;
-    } else if (s.status === "failed") summary = "Discovery failed. Fix the cause below, then restart orbis-serve to run it again.";
-    else summary = "Discovery is running.";
+      summary = `Read ${read}, ${formatDate(run.finished_at)}. The System Graph is its map of the system. ${found}`;
+    } else if (s.status === "failed") summary = "Discovery failed. Fix the cause below, then run it again.";
+    else summary = "Discovery is fetching and reading the repositories.";
     const showPath = app.model && inferenceNodes().length
       ? el("button", { class: "button", type: "button", onclick: () => { setView("graph"); frameInference(true); } }, "Show the inference path")
       : null;

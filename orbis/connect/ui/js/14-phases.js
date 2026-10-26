@@ -1,12 +1,11 @@
   // ---------------------------------------------------------------- phases (served by the Orbis app)
 
-  // The phases of IMPLEMENTATION_PLAN.md, each gating the next. Discovery runs locally, before the
-  // server starts; the rest run here, in the server's worker, once their milestone has built them.
-  const served = { phases: false, project: null };
-  const phases = { selected: null, timer: 0, token: 0 };
+  // The phases, each gating the next; every one runs here, in the server's worker.
+  const served = { phases: false, project: null, graphRun: null };
+  const phases = { selected: null, timer: 0, token: 0, discovering: false };
   const PHASES = [
     { n: 1, title: "Discovery", stages: ["discovered"],
-      text: "Maps the system and finds every model call in the code. It runs when orbis-serve starts." },
+      text: "Fetches your repositories read-only, maps the System Graph from them, and finds every model call in the code." },
     { n: 2, title: "Traffic fingerprint", stages: ["profiled"], milestone: "M2",
       text: "Your real volume, token sizes and traffic shape, read from logs and usage exports you already have." },
     { n: 3, title: "Breakeven gate", stages: ["roi_assessed"], milestone: "M3",
@@ -26,7 +25,6 @@
   ];
   const SHOWN_PHASES = PHASES.filter((ph) => !ph.hidden);  // Canary and Drift watch are left out of the UI for now
   const PHASE_STATE = {
-    local: { cls: "good", label: "Done locally", d: "M3.5 8.5 6.5 11.5 12.5 4.5" },
     complete: { cls: "good", label: "Complete", d: "M3.5 8.5 6.5 11.5 12.5 4.5" },
     running: { cls: "active", label: "Running", d: "M8 2.5a5.5 5.5 0 1 1 0 11a5.5 5.5 0 1 1 0-11ZM8 5v3.2l2 1.3" },
     queued: { cls: "active", label: "Queued", d: "M8 2.5a5.5 5.5 0 1 1 0 11a5.5 5.5 0 1 1 0-11ZM8 5v3.2l2 1.3" },
@@ -45,7 +43,7 @@
   const FRONTIER = new Set(["openai", "anthropic", "google", "bedrock", "azure_openai"]);
 
   function phaseState(s) {
-    if (s.stage === "discovered") return !s.latest_run ? "notrun" : s.status === "complete" ? "local" : s.status;
+    if (s.stage === "discovered" && !s.latest_run) return "notrun";
     return !s.available && !s.latest_run ? "unavailable" : s.status;
   }
   function stateBadge(key) {
@@ -91,19 +89,27 @@
     const box = $("phases-view");
     const token = ++phases.token;
     try {
-      if (!served.project) served.project = (await api("/api/projects")).projects[0] || null;
+      const { projects } = await api("/api/projects");
+      if (!served.project) served.project = projects[0] || null;
       if (!served.project) {
-        box.replaceChildren(phasesMessage("No project yet",
-          "Start Orbis with orbis-serve: it runs discovery on this machine first, then opens here."));
+        box.replaceChildren(phasesMessage("Start a project",
+          "A project is one system: the repositories it's built from, and what Orbis finds in them.", newProjectForm(true)));
         return;
       }
       const id = served.project.id;
       const optional = (path) => api(`/api/projects/${id}/${path}`).catch(() => null); // a phase not run yet has nothing
-      const [{ project, rail }, { runs }, detections, roi, fingerprints, shortlist, lock, registration, simulation] = await Promise.all([
-        api(`/api/projects/${id}`), api(`/api/projects/${id}/runs`), api(`/api/projects/${id}/detections`),
+      const [{ project, rail }, { runs }, detections, sources, roi, fingerprints, shortlist, lock, registration, simulation] = await Promise.all([
+        api(`/api/projects/${id}`), api(`/api/projects/${id}/runs`), api(`/api/projects/${id}/detections`), optional("sources"),
         optional("roi"), optional("fingerprints"), optional("shortlist"), optional("lock"), optional("registration"), optional("simulation")]);
       if (token !== phases.token || app.view !== "phases") return;
-      box.replaceChildren(phasesContent(project, rail, runs, detections, { roi, fingerprints, shortlist, lock, registration, simulation }));
+      // The graph on this page is the one Discovery mapped when it loaded: a newer one needs the page again
+      const discovered = rail.find((st) => st.stage === "discovered");
+      const discovering = discovered.status === "running" || discovered.status === "queued";
+      const newer = discovered.status === "complete" && discovered.latest_run && discovered.latest_run.id !== served.graphRun;
+      if (phases.discovering && !discovering && newer) { location.reload(); return; }
+      phases.discovering = discovering;
+      box.replaceChildren(phasesContent(project, projects, rail, runs, detections,
+        { sources, roi, fingerprints, shortlist, lock, registration, simulation }));
       if (rail.some((st) => st.status === "running" || st.status === "queued")) phases.timer = setTimeout(renderPhases, 1500);
     } catch (err) {
       if (token !== phases.token) return;

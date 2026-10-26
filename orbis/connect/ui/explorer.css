@@ -1720,3 +1720,29 @@ details.bill.more[open] > summary { color: var(--ink-2); }
 }
 .pv-qs-note { padding: 10px 14px; border-radius: var(--radius-control); box-shadow: inset 3px 0 0 var(--warn); background: color-mix(in srgb, var(--warn) 8%, transparent); color: var(--ink-2); font-size: 12.5px; }
 @media (max-width: 680px) { .pv-qs-head { grid-template-columns: minmax(0, 1fr); } }
+
+/* ---------------------------------------------------------------- projects and repositories */
+.pv-stack { display: grid; gap: 14px; }
+.project-bar { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; }
+.project-bar select.field { max-width: 240px; }
+.project-new > summary { list-style: none; cursor: pointer; }
+.project-new > summary::-webkit-details-marker { display: none; }
+.project-new[open] > summary { margin-bottom: 8px; }
+.sources { display: grid; gap: 12px; min-width: 0; }
+.source-list { display: grid; gap: 8px; margin: 0; padding: 0; list-style: none; }
+.source-row { display: grid; grid-template-columns: minmax(0, 1fr) auto auto; align-items: center; gap: 12px;
+  padding: 10px 12px; border-radius: var(--radius-row); background: var(--well); }
+.source-main { display: grid; gap: 2px; min-width: 0; }
+.source-main .id { color: var(--ink-2); font-size: 12px; overflow-wrap: anywhere; }
+.connect > summary { display: flex; align-items: center; gap: 8px; cursor: pointer; list-style: none; font-weight: 600; font-size: 13px; }
+.connect > summary::-webkit-details-marker { display: none; }
+.connect > summary .chev { width: 12px; height: 12px; fill: none; stroke: currentColor; stroke-width: 2; transition: transform .2s var(--ease-out); }
+.connect[open] > summary .chev { transform: rotate(90deg); }
+.connect-form { display: grid; gap: 10px; margin-top: 10px; justify-items: start; }
+.connect-fields { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; width: 100%; }
+.connect-fields .field { width: 100%; }
+.connect-fields .phase-note, .connect-fields .phase-error { grid-column: 1 / -1; margin: 0; }
+@media (max-width: 680px) {
+  .connect-fields { grid-template-columns: minmax(0, 1fr); }
+  .source-row { grid-template-columns: minmax(0, 1fr); }
+}

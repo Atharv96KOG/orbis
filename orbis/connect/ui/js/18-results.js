@@ -124,7 +124,7 @@
           doc.evidence.map((e) => [el("span", { translate: "no", text: e.name }), e.kind, fmt(e.parsed || 0), fmt(e.malformed || 0), fmt(e.provider_hits || 0)]))));
       }
       out.push(uploader(RUNTIME_KINDS, "Runtime and infrastructure evidence, read-only. Discovery reads it on its next " +
-        "run: restart orbis-serve (or pass --evidence KIND=PATH to it)."));
+        "run: add it, then run Discovery again."));
       out.push(await evidenceList(RUNTIME_KINDS.map(([k]) => k)));
       if (token === phases.token) box.replaceChildren(...out.filter(Boolean));
     } catch (err) {

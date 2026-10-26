@@ -159,7 +159,8 @@
       <p class="empty-text" id="empty-text">Run <code translate="no">orbis-connect --config orbis-connect.yaml</code> and open the
         <code translate="no">graph/explorer.html</code> it writes, or open a <code translate="no">system_graph.json</code> here.</p>
       <input class="visually-hidden" id="file-input" name="graph-file" type="file" accept=".json,application/json">
-      <label class="button" for="file-input">Open graph file</label>
+      <label class="button offline-only" for="file-input">Open graph file</label>
+      <a class="button served-only" href="#view=phases" hidden>Connect repositories</a>
       <p class="empty-error" id="empty-error" role="alert" hidden></p>
     </div>
   </section>
