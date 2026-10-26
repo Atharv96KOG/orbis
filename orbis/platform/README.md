@@ -1,48 +1,42 @@
-# Orbis platform (M0-M4)
+# Orbis platform
 
-The persistent layer every Orbis stage builds on (`IMPLEMENTATION_PLAN.md`,
-Phase 0 and milestone M0): a FastAPI app over SQLAlchemy 2 models with Alembic
-migrations, a DB-backed job queue, the provenance `Value`, the project stage
-state machine, encrypted credentials with an audit log, an object store, and a
-web shell with the project list and the stage rail.
+The persistent layer every Orbis stage builds on: a FastAPI app over
+SQLAlchemy 2 models with Alembic migrations, a DB-backed job queue, the
+provenance `Value`, the project stage state machine, read-only repository
+access, encrypted credentials with an audit log, an object store, and the one
+web page.
 
 ## Run it locally: one server, on 8008
 
 ```sh
-pip install -r requirements.txt          # plus Semgrep: brew install semgrep
-GITHUB_TOKEN="$(gh auth token)" ./orbis-serve --config orbis-connect.yaml
+pip install -e '.[dev]'                  # plus Semgrep: brew install semgrep
+export ORBIS_CREDENTIAL_KEYS="$(python -c "import base64, os; print(base64.urlsafe_b64encode(os.urandom(32)).decode())")"
+./orbis-serve
 ```
 
-`orbis-serve` (`orbis/serve.py`) runs discovery on this machine first, then
-starts the one Orbis server on http://127.0.0.1:8008.
+`orbis-serve` (`orbis/serve.py`) brings the database to the latest schema and
+serves Orbis on http://127.0.0.1:8008, on loopback only and with no sign-in
+(`ORBIS_AUTH=local`). It answers only to a loopback Host header and refuses
+writes from other sites, so neither another site nor DNS rebinding can drive
+it. Keep the credential key: tokens stored under it open only with it.
 
-1. **Discovery.**
-   - orbis-connect maps the system (AWS, Terraform, GitHub and the repo's
-     twin) into the identity graph.
-   - `orbis.detect` finds the frontier model API calls in the repository's
-     local checkout: `--repo`, else `connectors.twin.root`.
-   - The result is recorded as the project's Discovered run. When nothing has
-     changed (same commit, same files, same Orbis), the run is kept, so a
-     restart doesn't stale the later phases.
-2. **The server.** It serves one page: the identity graph explorer.
-   - **Inference leads the graph** (`inference.py`). Each model call Discovery
-     found becomes an endpoint node ("OpenAI API") and a CALLS edge from the
-     code that makes it, carrying the model and file:line. That call path,
-     with the services that run it, wears the orb's color. The view opens
-     framed on it, and an Inference section heads the side panel.
-   - **Phases** is the third view beside Graph and List, at `/#view=phases`,
-     with the same header, logo, theme switch and controls. The phases after
-     discovery are run there, in the server's worker thread.
-   - A phase whose milestone hasn't landed shows "Not built yet" and can't
-     be run. Stages 1-4 (Discovered through Locked) are built.
+In the page:
 
-Runtime and traffic evidence can be handed over at startup too:
-`./orbis-serve --config ... --evidence egress_logs=egress.jsonl --evidence cost_allocation=alloc.json`
-(any kind from the evidence table below), or uploaded from the Phases view.
-
-It serves on loopback only, with no sign-in (`ORBIS_AUTH=local`). It answers
-only to a loopback Host header and refuses writes from other sites, so
-neither another site nor DNS rebinding can drive it.
+1. **Create a project**, one per system.
+2. **Connect its repositories** (Phases → Discovery → Repositories): through
+   the Orbis GitHub App, with a read-only access token, or, for a public
+   repository, with none. See *Repository access* below.
+3. **Run Discovery.** The worker fetches every repository read-only, maps the
+   System Graph from them (`system_graph.py`), and finds the model calls in
+   them (`orbis.detect`). The page reloads onto the new graph.
+   - **Inference leads the graph** (`inference.py`). Each model call becomes an
+     endpoint node ("OpenAI API") and a CALLS edge from the component or
+     repository that holds it, carrying the model and file:line. That call
+     path wears the orb's color, and the view opens framed on it.
+   - Infrastructure mapped from Terraform gets its own view, module by module,
+     beside the inference path.
+4. **Run the phases after it** from the Phases view, in the server's worker
+   thread. Runtime and traffic evidence is uploaded there too.
 
 The app also runs on its own, with the stub sign-in:
 `alembic upgrade head`, then `uvicorn --factory orbis.platform.app:create_app`.
@@ -59,10 +53,8 @@ All configuration is environment variables; the full list is in `settings.py`.
 | `ORBIS_SESSION_SECRET` | random per process | signs login cookies; set it for more than one API process |
 | `ORBIS_WORKER` | `thread` | `off` leaves jobs to `python -m orbis.worker` |
 | `ORBIS_AUTH` | `stub` | `off` disables sign-in. The stub signs in whoever asks. `local` (orbis-serve): no sign-in, loopback only |
-| `ORBIS_GRAPH_DIR` | none | an orbis-connect output directory; `/` shows its identity graph |
-| `ORBIS_PROJECT` | none | the project the page is about (orbis-serve sets it) |
 | `ORBIS_CODE_VERSION` | package version + git commit | the build recorded on every stage run |
-| `ORBIS_GITHUB_APP_ID` | none | the Orbis GitHub App, for repository access |
+| `ORBIS_GITHUB_APP_ID` | none | the Orbis GitHub App, for repository access (without it, repositories connect with a token) |
 | `ORBIS_GITHUB_APP_PRIVATE_KEY_FILE` | none | its private key, as a PEM file (an env var would leak to git and Semgrep) |
 | `ORBIS_GITHUB_API_URL` | `https://api.github.com` | GitHub Enterprise: its `/api/v3` |
 | `ORBIS_SEMGREP` | `semgrep` | the Semgrep binary |
@@ -127,44 +119,68 @@ Shortlisted → Locked → Registered → Simulated → Canaried → Monitored.
   error).
 - The API never returns a secret. The audit log is append-only.
 
-## Repository access and discovery (M1)
+## Repository access and discovery
 
-**GitHub App.** Register an App with two repository permissions, Contents:
-Read-only and Metadata: Read-only, and no webhooks. Set `ORBIS_GITHUB_APP_ID`
-and `ORBIS_GITHUB_APP_PRIVATE_KEY_FILE`. The customer installs it on their
-account, and the installation ID is in the installation's URL. Then:
+A project's code comes from its **repositories** (`sources.py`), one or more.
+Orbis only ever lists refs and fetches (`git ls-remote`, `git fetch`): it
+never pushes, and it runs nothing it fetched.
 
-```sh
-curl -X PUT .../api/projects/<id>/source/github -d '{"installation_id": 7, "repository": "acme/web"}'
-```
+**The Orbis GitHub App**, the strongest guarantee. Register an App with two
+repository permissions, Contents: Read-only and Metadata: Read-only, and no
+webhooks. Set `ORBIS_GITHUB_APP_ID` and `ORBIS_GITHUB_APP_PRIVATE_KEY_FILE`.
+The customer installs it on their account; the installation ID is in the
+installation's URL.
 
 - Orbis refuses an installation with any permission beyond read.
 - Each use mints a token scoped to that one repository and read-only, and
   audit-logs the mint (`github_app.installation_token`). Tokens last an hour
   and are never stored.
 
-**Zip upload**, the fallback:
+**An access token**, for any HTTPS git host: GitHub (a fine-grained token with
+Contents read-only), GitLab (`read_repository`), Bitbucket, Azure DevOps, a
+self-hosted server.
 
-```sh
-curl -X PUT --data-binary @repo.zip -H 'Content-Type: application/zip' .../api/projects/<id>/source/zip
-```
+- The token is sealed with `ORBIS_CREDENTIAL_KEYS` and opened only to read,
+  each use audit-logged (`credential.use`). The API never returns it.
+- Where the host says what a token may do, Orbis refuses one that can write:
+  a GitHub classic token's scopes, a GitLab token's scopes. Where it can't
+  tell (a GitHub fine-grained token, other hosts), the source is marked
+  `read_only: unverified`.
+- Connecting checks access right away (`git ls-remote`) and records the
+  default branch. Disconnecting revokes the stored token.
 
-It's limited to 200 MB and checked before it's stored. Entries that leave the
-archive, symlinks, special and encrypted files, and archives over 100,000
-entries or 1 GB unpacked are refused.
+**A public repository** needs no token, and Orbis then holds no credential.
 
-**The Discovered run.** Starting it pins the input: the default branch's head
-commit, or the upload's SHA-256. The worker then:
+| Endpoint | What |
+|---|---|
+| `GET /api/projects/<id>/sources` | the repositories, and whether the App and token storage are set up |
+| `POST …/sources/github` `{installation_id, repository, name?}` | connect through the GitHub App |
+| `POST …/sources/git` `{url, token?, branch?, name?, username?}` | connect with a token, or a public repository without one |
+| `DELETE …/sources/<source>` | disconnect it (its token is revoked) |
+
+**The Discovered run.** Starting it pins every repository's input, the head
+commit of its default branch, as a snapshot ID `repo:<source>@<commit>`. (A
+project with one repository may ask for a commit instead.) The worker then:
 1. makes a fresh private workspace
-2. fetches exactly that commit, shallow, with no hooks, filters, submodules,
-   symlinks or user git config (or unpacks the upload)
-3. stores a snapshot of the scanned files as the run's `source.zip`
-4. runs `orbis.detect` (see `orbis/detect/README.md`)
+2. fetches exactly each pinned commit, shallow, with no hooks, filters,
+   submodules, symlinks or user git config, into a directory named after the
+   repository: every path Discovery reports starts with it
+3. stores a snapshot of the files as the run's `source.zip`
+4. runs `orbis.detect` (see `orbis/detect/README.md`), each repository its own
+   service boundary
 5. records each finding as a `detection` row, and the whole result as
    `detections.json`
-6. removes the workspace
+6. reconciles code with the runtime evidence the run pinned (`runtime.json`)
+7. builds the System Graph from the same files (`graph.json`,
+   `system_graph.py`): repositories, components (directories with a build
+   marker), compose and Kubernetes workloads with the dependencies their
+   files declare, and every Terraform root module found. Every edge cites the
+   file and line it rests on; nothing is linked on a resemblance of names.
+8. removes the workspace
 
-Nothing from the repository is ever executed.
+Nothing from a repository is ever executed. `GET /api/projects/<id>/graph`
+returns the current run's graph with the model calls overlaid; the page
+embeds the same.
 
 **Review API**, scoped to the user's org:
 
@@ -180,7 +196,7 @@ The detector's own fields never change; a correction is recorded beside them.
 Every correction and addition is saved as a `detector_test_case`, tied to the
 run's snapshot. `python -m orbis.detect.eval --corrections` replays them all.
 
-## Stages 2-4: evidence, prices, the gate and the lock (M2-M4)
+## The stages after Discovery: evidence, prices, the gate, the lock and on
 
 Stage runs pin their inputs when they're created, as snapshot IDs, so every
 run can be regenerated: `evidence:<id>` for an uploaded file and
@@ -210,6 +226,11 @@ unless `params.override_reason` gives a reason, which the run records.
 | `POST /api/prices/refresh`, `GET /api/prices/snapshots` | refresh the price catalogs; their ages |
 | `POST /api/projects/<id>/quality-checks` `{model, max_samples?, judge_model?}`, `GET …/quality-checks` | the opt-in quality check on the customer's own sample prompts (`eval_samples` evidence, an `openrouter_api_key` credential) |
 
+Registered plans the benchmark on the locked GPU and reads the customer's results
+(`registration_results` evidence) when they're uploaded; Simulated sizes the deployment (Vidur or
+LLMServingSim when configured); Canaried and Monitored read canary and new-traffic evidence
+(`docs/CANARY_AND_DRIFT.md`).
+
 Every option on the shortlist carries its **bill** (a typical month, line by line: GPUs for average traffic,
 spare capacity for peaks, headroom, the N+1 replica, unused GPUs in whole instances, egress, monitoring,
 engineering and on-call), a **quality verdict** from tagged objective benchmarks (Epoch AI, BFCL;
@@ -223,22 +244,23 @@ unknown terms are flagged.
 `python -m orbis.platform.pricing refresh` refreshes prices from the command
 line. Sources: LiteLLM's price map, OpenRouter (models and per-provider
 endpoints), Shadeform, AWS and Azure list prices, GCP with
-`ORBIS_GCP_API_KEY`, and dated seeds (serverless GPUs, TPU, purchase quotes).
+`ORBIS_GCP_API_KEY`, and dated seeds (serverless GPUs, TPU, and purchase quotes,
+labeled unverified).
 
 ## Extend it
 
-A stage executor, for example M1's Discovered:
+A stage executor (each stage module registers its own, as `discovery.py` does for Discovered):
 
 ```python
 from orbis.platform import stages
 from orbis.platform.models import Stage
 from orbis.platform.objectstore import run_key
 
-@stages.executor(Stage.DISCOVERED)
-def discover(ctx: stages.StageContext) -> stages.StageResult:
-    key = run_key(ctx.project.id, ctx.run.id, "system_map.json")
-    ctx.store.put(key, build_system_map(ctx.project.repo_url, ctx.run.commit_sha))
-    return stages.StageResult(artifacts=[key], headline={"call_sites": Value(...)})
+@stages.executor(Stage.PROFILED)
+def profile(ctx: stages.StageContext) -> stages.StageResult:
+    key = run_key(ctx.project.id, ctx.run.id, "fingerprints.json")
+    ctx.store.put(key, build_fingerprints(ctx.session, ctx.run))
+    return stages.StageResult(artifacts=[key], headline={"routes": Value(...)})
 ```
 
 A different background job: `@jobs.handler("drift_check")` on a function
@@ -250,12 +272,11 @@ renders with plain ones (see `migrations/versions/0001_*`).
 
 ## Not yet
 
-See `NEXT_STEPS.md` for the full state of the build and the plan for Stages 5-9.
-
-
-- OAuth is a stub.
-- Registered, Simulated, Canaried and Monitored have no executor.
+- OAuth is a stub; run with `ORBIS_AUTH=local` (orbis-serve) or `off` until it's real.
 - The object store is local only.
-- Discovery's SCIP resolution is a later sub-step of M1.
+- Repository access is GitHub App or token over HTTPS; no GitLab App or SSH.
+- Helm charts are read as values and templates for model settings, never rendered, so the workloads they
+  template aren't in the System Graph.
+- Orbis rents no hardware: Registered plans the benchmark and reads the results the customer uploads.
 - The quality check runs only with the customer's sample prompts and an OpenRouter key; until then each
   option shows the public-preference prior, labeled as such.
