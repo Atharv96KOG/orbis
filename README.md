@@ -13,6 +13,8 @@ bills to price the alternatives, shortlist and lock one, size it, and watch it.
 
 ## Run it
 
+**Step by step, with every command, option and fix: [`docs/RUNBOOK.md`](docs/RUNBOOK.md).** In short:
+
 ```sh
 pip install -e '.[dev]'            # Python 3.11+; and Semgrep: brew install semgrep (or pip install semgrep)
 export ORBIS_CREDENTIAL_KEYS="$(python -c "import base64, os; print(base64.urlsafe_b64encode(os.urandom(32)).decode())")"

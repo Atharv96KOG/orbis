@@ -947,6 +947,7 @@ docs/                design documents (below)
 |---|---|
 | `IMPLEMENTATION_PLAN.md` | The design of each step, with acceptance criteria |
 | `NEXT_STEPS.md` | The handoff: how to run it, each phase as built, rules every stage obeys, how Phases 5-9 plug in |
+| `docs/RUNBOOK.md` | Every step to install, start and use Orbis, with troubleshooting |
 | `orbis/platform/README.md` | Operator's guide: configuration, deployment, API |
 | `orbis/connect/README.md`, `orbis/detect/README.md` | The infrastructure graph and the detection engine |
 | `docs/CANARY_AND_DRIFT.md` | Phases 7 and 8 in full technical detail, with every threshold |
