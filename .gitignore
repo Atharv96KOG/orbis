@@ -12,8 +12,11 @@ __pycache__/
 *.egg-info/
 build/
 
-# generated demo data for Stages 7-8 (python demo/platform/canary/make_samples.py)
-demo/platform/canary/*.SYNTHETIC.*
+# a personal orbis-connect config (copy orbis-connect.example.yaml)
+orbis-connect.yaml
 
-# Aetherion's own repos, checked out here for the aetherion demo: never part of orbis
+# macOS Finder metadata
+.DS_Store
+
+# Aetherion's own repos, checked out here earlier: never part of orbis
 Aetherion/
