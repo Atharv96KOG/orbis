@@ -12,6 +12,7 @@ Nothing is executed and nothing leaves the machine.
 from __future__ import annotations
 
 from collections import defaultdict
+from collections.abc import Iterable
 from dataclasses import dataclass, field, replace
 from pathlib import Path
 
@@ -69,10 +70,12 @@ def _reconcile(supporting: list[Finding], calls: list[Finding]) -> list[Finding]
     return out
 
 
-def scan(root: str | Path, *, repo_name: str | None = None, semgrep_binary: str = "semgrep") -> ScanResult:
+def scan(root: str | Path, *, repo_name: str | None = None, semgrep_binary: str = "semgrep",
+         repositories: Iterable[str] = ()) -> ScanResult:
+    """Scan a checkout, or a workspace whose top-level directories are the named `repositories`."""
     root = Path(root).resolve()
     files = list_files(root)
-    services = Services(files, repo_name or root.name)
+    services = Services(files, repo_name or root.name, roots=repositories)
     dependencies = manifests.dependency_findings(files, services)
     engine_findings, engine_hosts = engines.scan_engines(files, services)
     configured = config.scan_config(files, services, engine_hosts)
