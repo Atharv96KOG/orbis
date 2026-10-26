@@ -77,7 +77,7 @@
   // Phases read as plain sentences: whatever renders (much of it arrives from the server, later than the page),
   // prose loses its "(asides)" and a long footnote shows its first sentence, the rest on hover. Code, ids,
   // commands, inputs and tables keep their text exactly.
-  const KEEP_EXACT = "pre, code, textarea, input, select, option, .id, .copy-box, .field, svg";
+  const KEEP_EXACT = "pre, code, textarea, input, select, option, .id, .copy-box, .field, svg, .sources";
   function tidyPhases(root) {
     const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
     const nodes = [];

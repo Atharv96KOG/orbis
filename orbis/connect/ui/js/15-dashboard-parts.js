@@ -260,7 +260,7 @@
 
   function pvDashboard(ph, byStage, bundle, detections) {
     try {
-      return ph.n === 1 ? el("div", { class: "pv-stack" }, el("div", { class: "pv-grid" }, repositoriesPanel(bundle.sources)),
+      return ph.n === 1 ? el("div", { class: "pv-stack" }, el("div", { class: "pv-grid" }, repositoriesPanel(bundle.sources, byStage.discovered)),
         pvDiscovery(detections))
         : ph.n === 2 ? pvTraffic(bundle)
         : ph.n === 3 ? pvBreakeven(bundle)
