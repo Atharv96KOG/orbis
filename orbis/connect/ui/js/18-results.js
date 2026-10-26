@@ -48,10 +48,7 @@
       const f = file.files && file.files[0];
       if (!f) { toast("Choose a file first."); return; }
       try {
-        const res = await fetch(`/api/projects/${served.project.id}/evidence/${select.value}?name=${encodeURIComponent(f.name)}`,
-          { method: "PUT", credentials: "same-origin", body: f });
-        const body = await res.json().catch(() => null);
-        if (!res.ok) throw new Error(body && body.detail ? String(body.detail) : `The server answered ${res.status}.`);
+        await putEvidence(select.value, f);
         toast(`${f.name} added. Run the stage again to read it.`);
         renderPhases();
       } catch (err) { toast(err.message); }

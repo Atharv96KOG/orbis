@@ -62,6 +62,15 @@
     return body;
   }
 
+  // a file stored as the project's evidence of `kind` (orbis.platform.evidence), as it is: the one upload path
+  async function putEvidence(kind, file) {
+    const res = await fetch(`/api/projects/${served.project.id}/evidence/${kind}?name=${encodeURIComponent(file.name)}`,
+      { method: "PUT", credentials: "same-origin", body: file });
+    const body = await res.json().catch(() => null);
+    if (!res.ok) throw new Error(body && body.detail ? String(body.detail) : `The server answered ${res.status}.`);
+    return body;
+  }
+
   const phasesMessage = (title, text, action = null) => el("div", { class: "phases-message" },
     el("h2", { class: "empty-title", text: title }), el("p", { class: "empty-text", text }), action);
 

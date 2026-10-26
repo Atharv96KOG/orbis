@@ -279,10 +279,7 @@
       const f = file.files && file.files[0];
       if (!f) { toast("Choose a file first."); return; }
       try {
-        const res = await fetch(`/api/projects/${served.project.id}/evidence/${kind}?name=${encodeURIComponent(f.name)}`,
-          { method: "PUT", credentials: "same-origin", body: f });
-        const body = await res.json().catch(() => null);
-        if (!res.ok) throw new Error(body && body.detail ? String(body.detail) : `The server answered ${res.status}.`);
+        await putEvidence(kind, f);
         toast(`${f.name} shared.`); renderPhases();
       } catch (err) { toast(err.message); }
     } }, file, el("button", { class: "button small", type: "submit" }, "Share"));

@@ -195,10 +195,7 @@
       const f = file.files && file.files[0];
       if (!f) { toast("Choose orbis-benchmark.jsonl first."); return; }
       try {
-        const res = await fetch(`/api/projects/${served.project.id}/evidence/registration_results?name=${encodeURIComponent(f.name)}`,
-          { method: "PUT", credentials: "same-origin", body: f });
-        const body = await res.json().catch(() => null);
-        if (!res.ok) throw new Error(body && body.detail ? String(body.detail) : `The server answered ${res.status}.`);
+        await putEvidence("registration_results", f);
         toast(`${f.name} uploaded. Re-running Measure with it…`);
         if (byStage.registered && byStage.registered.can_start) await startStage(byStage.registered, {});
         else renderPhases();
