@@ -463,7 +463,6 @@
     hidden: { types: new Set(), sources: new Set(), classes: new Set() },
     sort: { key: "name", dir: 1 },
     listLimit: 100,
-    orbital: false,
     cam: { k: 1, x: 0, y: 0 },
     camTween: null,
     theme: null,
@@ -535,16 +534,6 @@
   }
 
   function fitTarget() {
-    if (present.on) { // presenting: clear of the caption band, and onto the highlight once there is one
-      let x0 = Infinity, y0 = Infinity, x1 = -Infinity, y1 = -Infinity;
-      for (const n of present.highlight || app.model.nodes) {
-        if (!n.visible) continue;
-        x0 = Math.min(x0, n.x - n.r); y0 = Math.min(y0, n.y - n.r); x1 = Math.max(x1, n.x + n.r); y1 = Math.max(y1, n.y + n.r);
-      }
-      const top = 190, side = present.highlight ? 360 : 80, bottom = present.highlight ? 220 : 80;
-      const k = clamp(Math.min((viewW - 2 * side) / (x1 - x0 || 1), (viewH - top - bottom) / (y1 - y0 || 1)), 0.08, 1.6);
-      return { k, x: viewW / 2 - ((x0 + x1) / 2) * k, y: top + (viewH - top - bottom) / 2 - ((y0 + y1) / 2) * k };
-    }
     const b = visibleBounds(), pad = Math.min(72, Math.min(viewW, viewH) * 0.1);
     const k = clamp(Math.min((viewW - 2 * pad) / (b.x1 - b.x0 || 1), (viewH - 2 * pad) / (b.y1 - b.y0 || 1)), 0.08, 2.2);
     return { k, x: viewW / 2 - ((b.x0 + b.x1) / 2) * k, y: viewH / 2 - ((b.y0 + b.y1) / 2) * k };
@@ -623,10 +612,9 @@
     frameRequested = false;
     let again = false;
     const layout = app.layout;
-    if (layout && layout.running && !app.orbital) {
+    if (layout && layout.running) {
       const budget = performance.now() + 9;
-      if (present.on) layout.tick();
-      else if (app.slowmo) { // a fifth of the ticks a normal frame would fit, so the unfolding plays out factor-times slower
+      if (app.slowmo) { // a fifth of the ticks a normal frame would fit, so the unfolding plays out factor-times slower
         app.slowmo.owed += Math.max(1, 9 / app.tickMs) / app.slowmo.factor;
         for (; app.slowmo.owed >= 1 && layout.running; app.slowmo.owed--) timedTick(layout);
         if (!layout.running && !app.slowmo.opening) { app.slowmo = null; layout.maxStep = 0; }
@@ -634,9 +622,8 @@
       dirty = true;
       again = layout.running;
     }
-    if (app.orbitalTween) again = stepOrbital(now) || again;
-    if (present.on || app.slowmo) { // ease toward the fit, every frame: presenting, or unfolding every module
-      const t = fitTarget(), e = present.on ? 0.035 : 0.05;
+    if (app.slowmo) { // ease toward the fit, every frame, while every module unfolds
+      const t = fitTarget(), e = 0.05;
       app.cam.k += (t.k - app.cam.k) * e; app.cam.x += (t.x - app.cam.x) * e; app.cam.y += (t.y - app.cam.y) * e;
       dirty = true; again = true;
     }
@@ -662,14 +649,13 @@
   // ---------------------------------------------------------------- drawing
 
   function focusSet() {
-    if (present.highlight) return present.highlight;
     const n = app.hovered || app.selected;
     if (!n) return null;
     const set = new Set([n]);
     for (const l of n.out) set.add(l.t);
     for (const l of n.in) set.add(l.s);
     if (app.selected && app.hovered && app.hovered !== app.selected) set.add(app.selected);
-    // memsy is wired to eks, which is configured for OpenAI: selecting memsy lights eks -> OpenAI API too
+    // an entity wired to one on the inference path lights that path through to the model endpoint
     const queue = [...set].filter((m) => m.inference);
     while (queue.length) {
       const m = queue.pop();
@@ -686,7 +672,6 @@
     const T = app.theme, k = app.cam.k;
     ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
     ctx.clearRect(0, 0, viewW, viewH);
-    if (present.on) { ctx.fillStyle = T.well; ctx.fillRect(0, 0, viewW, viewH); }
     const focus = focusSet();
     const focusNode = app.hovered || app.selected;
     const margin = 60;
@@ -694,19 +679,6 @@
       const x = toScreenX(n.x), y = toScreenY(n.y);
       return x > -margin && x < viewW + margin && y > -margin && y < viewH + margin;
     };
-
-    // orbital view (an easter egg): faint orbit guides around the centre
-    if (app.orbital && app.orbitalRings) {
-      ctx.lineWidth = 1;
-      ctx.strokeStyle = T.ink3;
-      ctx.globalAlpha = 0.22;
-      for (const r of app.orbitalRings) {
-        ctx.beginPath();
-        ctx.arc(toScreenX(0), toScreenY(0), r * k, 0, Math.PI * 2);
-        ctx.stroke();
-      }
-      ctx.globalAlpha = 1;
-    }
 
     if (infra.on) drawInfraEdges(focus, focusNode, onScreen);
     else {
@@ -733,7 +705,7 @@
         if (!any) continue;
         ctx.setLineDash(CLASSES[cls].dash);
         ctx.strokeStyle = highlighted ? T.ink2 : T.edge;
-        ctx.globalAlpha = highlighted ? 0.95 : focus ? 0.14 : app.orbital ? 0.22 : infra.on ? 0.34 : 0.62;
+        ctx.globalAlpha = highlighted ? 0.95 : focus ? 0.14 : infra.on ? 0.34 : 0.62;
         ctx.lineWidth = highlighted ? 1.6 : 1.1;
         ctx.stroke();
       }
@@ -796,7 +768,6 @@
 
     // labels last, so they sit above everything
     if (infra.on) drawInfraLabels(focus, visibleCount); else drawLabels(focus, visibleCount);
-    if (present.on) drawCaption();
 
     // selection: the logo's ring-and-orb, around the selected entity
     if (app.selected && app.selected.visible) {
@@ -1209,7 +1180,7 @@
       if (!drag.moved && Math.hypot(x - drag.x0, y - drag.y0) > 4) drag.moved = true;
       drag.x = x; drag.y = y;
       if (!drag.moved) return;
-      if (drag.node && !app.orbital) {
+      if (drag.node) {
         const [wx, wy] = toWorld(x, y);
         drag.node.fx = wx; drag.node.fy = wy;
         app.layout.heat(0.12);
@@ -1284,7 +1255,7 @@
   const listJoin = (items) => (listFormat ? listFormat.format(items) : items.join(", "));
 
   // ---------------------------------------------------------------- infrastructure view
-  // Served with a graph view (ORBIS_GRAPH_VIEW), a graph mapped from Terraform is drawn one node per module:
+  // A graph with infrastructure mapped from Terraform is drawn one node per module:
   // a module's blocks fold into it until it's opened, references between folded blocks roll up into one edge
   // between their modules, and wiring blocks (PLUMBING) wait behind "show details". Two layouts:
   //   inference       the path to the model providers in three lanes (wired to, where inference is configured,
@@ -1355,8 +1326,7 @@
 
   // hidden by the view, not by a filter: a folded module's blocks and, until asked for, the wiring
   const infraHidden = (n) => (infra.mode === "module" ? !infra.page.keep.has(n) || (n.plumbing && !infra.details && !n.inference)
-    : !n.inference && ((n.plumbing && !infra.details) || (n.module && !infra.expanded.has(n.top))
-    || (n.isRoot && n.sources.some((s) => served.hideRoots.includes(s)))));
+    : !n.inference && ((n.plumbing && !infra.details) || (n.module && !infra.expanded.has(n.top))));
   const labelOf = (n) => n.label || n.name;
   const nameOf = (n) => (n.isModule ? String(n.props.name || n.name) : labelOf(n));
 
@@ -1447,17 +1417,8 @@
                     counts: lanes.map((lane) => lane.length), more: Math.max(0, weight.size - WIRED_MAX) };
   }
 
-  // a root left out (ORBIS_GRAPH_HIDE_ROOTS) takes with it what hung only off it: its blocks with nothing else drawn
-  // to or from them (a root's spokes aren't drawn)
+  // a link is drawn only between two drawn entities
   function hideLoose(model) {
-    const tied = new Set();
-    for (const l of model.links) {
-      if (!l.visible || l.s === l.t || l.s.isRoot) continue;
-      tied.add(l.s); tied.add(l.t);
-    }
-    for (const n of model.nodes) {
-      if (n.visible && !n.inference && !n.isRoot && !tied.has(n) && n.sources.every((s) => served.hideRoots.includes(s))) n.visible = false;
-    }
     for (const l of model.links) if (l.visible && (!l.s.visible || !l.t.visible)) l.visible = false;
   }
 
@@ -1703,88 +1664,6 @@
       el("p", { class: "seen", text: "Found by Discovery in configuration (Helm values, IAM grants), not in code. Review it under Phases." }));
   }
 
-  // ---------------------------------------------------------------- presentation (#present)
-  // A narrated, slowed-down unfolding of the infrastructure tab, to record for a deck: full-bleed, the modules
-  // open one kind at a time with a caption for each step, then the inference path lights up. Only with #present
-  // in the URL (on a page served with a graph view); nothing else changes.
-  const present = { on: false, caption: null, highlight: null, done: false };
-  const PRESENT_KINDS = {
-    run: "EKS, load balancers, DNS, API gateways and the network",
-    data: "databases, buckets, registries, queues and streams",
-    access: "IAM roles and policies, keys, secrets, certificates and the WAF",
-    observe: "alarms, logs, audit trails and budgets",
-  };
-  const wait = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
-  const caption = (title, text) => { present.caption = { title, text, at: performance.now() }; requestDraw(); };
-
-  async function runPresentation() {
-    present.on = true;
-    document.body.classList.add("presenting");
-    await wait(80);
-    resize();
-    select(null);
-    infra.mode = "infrastructure"; infra.details = false; infra.expanded.clear();
-    releaseLanes(app.model); app.layout.place();
-    applyFilters({ reheat: false });
-    app.layout.heat(1); app.layout.settle(700);
-    Object.assign(app.cam, fitTarget());
-    app.layout.alphaDecay = 1 - Math.pow(0.002, 1 / 1500); // settles over seconds, not a blink
-    const mods = [...app.model.modules.values()].filter((m) => m.visible);
-    const blocks = app.model.nodes.filter((n) => n.tf && !n.isRoot && n.props.kind !== "repository").length;
-    caption("Aetherion's cloud, as its Terraform describes it", `${fmt(blocks)} Terraform blocks across AWS and GCP, folded into ${fmt(mods.length)} modules`);
-    await wait(4200);
-    for (const kind of ["run", "data", "access", "observe"]) {
-      const wave = mods.filter((m) => m.cat === kind).sort((a, b) => b.members.length - a.members.length);
-      if (!wave.length) continue;
-      caption(`Opening ${CATEGORIES[kind].label.toLowerCase()}`,
-        `${plural(wave.length, "module")}, ${fmt(wave.reduce((sum, m) => sum + m.blocks, 0))} blocks: ${PRESENT_KINDS[kind]}`);
-      await wait(1400);
-      const step = Math.max(160, 3600 / wave.length);
-      for (const m of wave) {
-        infra.expanded.add(m.top);
-        m.members.forEach((c, i) => { c.x = m.x + 26 * Math.cos(i * 2.399963); c.y = m.y + 26 * Math.sin(i * 2.399963); c.vx = c.vy = 0; });
-        applyFilters({ reheat: false });
-        app.layout.heat(0.42);
-        await wait(step);
-      }
-      await wait(2600);
-    }
-    const shown = app.model.nodes.filter((n) => n.visible).length, refs = app.model.links.filter((l) => l.visible).length;
-    caption("Every module open, every reference drawn", `${fmt(shown)} entities and ${fmt(refs)} references, read from code: nothing in the cloud was touched`);
-    await wait(4500);
-    present.highlight = new Set(app.model.nodes.filter((n) => n.visible && n.inference));
-    for (const l of app.model.links) if (l.visible && l.inference) { present.highlight.add(l.s); present.highlight.add(l.t); }
-    const providers = [...present.highlight].filter((n) => n.type === "inference").map((n) => n.name);
-    caption("And where inference lives", `EKS workloads and the app's IAM role reach ${listJoin(providers)}`);
-    await wait(7000);
-    present.done = true;
-  }
-
-  function drawCaption() {
-    const T = app.theme, c = present.caption;
-    if (!c) return;
-    const fade = clamp((performance.now() - c.at) / 700, 0, 1);
-    ctx.save();
-    const band = ctx.createLinearGradient(0, 0, 0, 190); // the graph fades out under the caption
-    const clear = /^#[0-9a-f]{6}$/i.test(T.well) ? `${T.well}00` : "transparent"; // the well's own color, see-through
-    band.addColorStop(0, T.well); band.addColorStop(0.6, T.well); band.addColorStop(1, clear);
-    ctx.fillStyle = band; ctx.fillRect(0, 0, viewW, 190);
-    ctx.globalAlpha = fade;
-    ctx.textBaseline = "alphabetic";
-    ctx.textAlign = "left";
-    ctx.fillStyle = T.ink;
-    ctx.font = '600 38px "Instrument Sans", ui-sans-serif, system-ui, sans-serif';
-    ctx.fillText(c.title, 64, 96);
-    ctx.fillStyle = T.ink2;
-    ctx.font = '400 21px "Instrument Sans", ui-sans-serif, system-ui, sans-serif';
-    ctx.fillText(c.text, 64, 134);
-    ctx.globalAlpha = 1;
-    ctx.fillStyle = T.ink3;
-    ctx.font = '600 13px "Instrument Sans", ui-sans-serif, system-ui, sans-serif';
-    ctx.fillText("ORBIS  ·  IDENTITY GRAPH", 64, viewH - 48);
-    ctx.restore();
-  }
-
   // ---------------------------------------------------------------- filters
 
   function applyFilters({ reheat = true } = {}) {
@@ -1800,7 +1679,7 @@
     if (app.selected && !app.selected.visible) select(null);
     app.layout.links = app.model.links;
     app.layout.refresh();
-    if (reheat && !app.orbital) {
+    if (reheat) {
       if (motionOK()) app.layout.heat(0.35); else { app.layout.heat(0.35); app.layout.settle(); }
     }
     renderFilters();
@@ -2471,7 +2350,6 @@
   // ---------------------------------------------------------------- theme
 
   const themeToggle = $("theme-toggle");
-  const themeClicks = [];
 
   function updateThemeControls() {
     const dark = document.documentElement.dataset.theme === "dark";
@@ -2503,19 +2381,7 @@
 
   themeToggle.addEventListener("click", () => {
     setTheme(document.documentElement.dataset.theme === "dark" ? "light" : "dark", themeToggle);
-    // Easter egg: three switches in quick succession make a total eclipse.
-    const now = performance.now();
-    themeClicks.push(now);
-    while (themeClicks.length && now - themeClicks[0] > 2000) themeClicks.shift();
-    if (themeClicks.length >= 3) {
-      themeClicks.length = 0;
-      themeToggle.classList.remove("corona");
-      void themeToggle.offsetWidth;
-      themeToggle.classList.add("corona");
-      toast("Total eclipse.");
-    }
   });
-  themeToggle.addEventListener("animationend", () => themeToggle.classList.remove("corona"));
 
   // ---------------------------------------------------------------- toast
 
@@ -2528,125 +2394,13 @@
     toastTimer = setTimeout(() => t.classList.remove("is-shown"), 3200);
   }
 
-  // ---------------------------------------------------------------- logo easter eggs
-
-  const brand = $("brand");
-  const brandOrb = brand.querySelector(".orb");
-  const brandPivot = brand.querySelector(".orb-pivot");
-  const brandClicks = [];
-  let orbiting = null;
-
-  // Hover: the orb leans toward the pointer, a little gravity.
-  brand.addEventListener("pointermove", (e) => {
-    if (!motionOK()) return;
-    const rect = brand.querySelector(".brand-mark").getBoundingClientRect();
-    const dx = (e.clientX - (rect.left + rect.width * 0.88)) / rect.width;
-    const dy = (e.clientY - (rect.top + rect.height * 0.47)) / rect.height;
-    brandOrb.style.translate = `${clamp(dx * 70, -34, 34)}px ${clamp(dy * 70, -34, 34)}px`;
-  });
-  brand.addEventListener("pointerleave", () => { brandOrb.style.translate = ""; });
-
-  // Click: the orb makes one full orbit of the ensō. Five quick clicks: a gravity well.
-  brand.addEventListener("click", () => {
-    if (app.model) { // what the logo does: back to the whole graph
-      if (app.view === "phases") setView("graph");
-      if (app.selected) select(null);
-      if (app.view === "graph") fit(true);
-    }
-    const now = performance.now();
-    brandClicks.push(now);
-    while (brandClicks.length && now - brandClicks[0] > 1600) brandClicks.shift();
-    if (brandClicks.length >= 5) { brandClicks.length = 0; gravityWell(); return; }
-    if (!motionOK() || orbiting) return;
-    orbiting = brandPivot.animate([{ rotate: "0deg" }, { rotate: "-360deg" }],
-      { duration: 1500, easing: "cubic-bezier(.65,0,.35,1)" });
-    orbiting.onfinish = orbiting.oncancel = () => { orbiting = null; };
-  });
-
-  function gravityWell() {
-    toast("Gravity well. Everything here is connected to something.");
-    brand.classList.remove("is-reinking");
-    void brand.offsetWidth;
-    brand.classList.add("is-reinking");
-    if (!app.model || app.orbital || !motionOK()) return;
-    const layout = app.layout;
-    layout.center = 0.9;
-    layout.heat(0.9);
-    requestDraw();
-    setTimeout(() => { layout.center = 0.07; layout.heat(0.7); app.pendingFit = true; requestDraw(); }, 650);
-  }
-  brand.addEventListener("animationend", () => brand.classList.remove("is-reinking"));
-
-  // Konami code: an orbital view, one ring per entity type.
-  function toggleOrbital() {
-    if (!app.model) return;
-    if (app.orbital) {
-      app.orbital = false;
-      for (const n of app.model.nodes) { n.fx = null; n.fy = null; }
-      app.orbitalTween = null;
-      app.layout.heat(0.6);
-      app.pendingFit = true;
-      requestDraw();
-      return;
-    }
-    app.orbital = true;
-    const groups = new Map();
-    for (const n of app.model.nodes) if (n.visible) (groups.get(n.type) || groups.set(n.type, []).get(n.type)).push(n);
-    const rings = [...groups.entries()].sort((a, b) => a[1].length - b[1].length);
-    const targets = new Map();
-    let radius = 0;
-    app.orbitalRings = [];
-    rings.forEach(([, members], i) => {
-      radius = Math.max(radius + 70, (members.length * 30) / (Math.PI * 2), i === 0 ? 40 : 0);
-      app.orbitalRings.push(radius);
-      members.sort((a, b) => (a.name < b.name ? -1 : 1)).forEach((n, j) => {
-        const angle = (j / members.length) * Math.PI * 2 + i * 0.4;
-        targets.set(n, [radius * Math.cos(angle), radius * Math.sin(angle)]);
-      });
-    });
-    const from = new Map([...targets.keys()].map((n) => [n, [n.x, n.y]]));
-    app.orbitalTween = { targets, from, start: performance.now(), duration: motionOK() ? 1100 : 0 };
-    toast("Orbital view: one ring per entity type. Press Esc to return.");
-    requestDraw();
-  }
-
-  function stepOrbital(now) {
-    const tw = app.orbitalTween;
-    const t = tw.duration ? clamp((now - tw.start) / tw.duration, 0, 1) : 1, e = easeInOut(t);
-    for (const [n, [tx, ty]] of tw.targets) {
-      const [fx, fy] = tw.from.get(n);
-      n.x = n.fx = fx + (tx - fx) * e;
-      n.y = n.fy = fy + (ty - fy) * e;
-    }
-    dirty = true;
-    if (t >= 1) { app.orbitalTween = null; app.pendingFit = true; return false; }
-    return true;
-  }
-
-  // Type "enso" anywhere: zen mode.
-  function setZen(on) {
-    document.body.classList.toggle("zen", on);
-    if (on) toast("Zen mode. Press Esc to return.");
-  }
-
-  const KONAMI = ["ArrowUp", "ArrowUp", "ArrowDown", "ArrowDown", "ArrowLeft", "ArrowRight", "ArrowLeft", "ArrowRight", "b", "a"];
-  const keyTrail = [];
-
   // ---------------------------------------------------------------- keyboard
 
   document.addEventListener("keydown", (e) => {
     if (e.metaKey || e.ctrlKey || e.altKey) return;
     const typing = isTyping(e.target);
-    if (!typing) {
-      keyTrail.push(e.key.length === 1 ? e.key.toLowerCase() : e.key);
-      if (keyTrail.length > KONAMI.length) keyTrail.shift();
-      if (KONAMI.every((k, i) => keyTrail[keyTrail.length - KONAMI.length + i] === k)) { keyTrail.length = 0; toggleOrbital(); return; }
-      if (keyTrail.slice(-4).join("") === "enso") { keyTrail.length = 0; setZen(!document.body.classList.contains("zen")); return; }
-    }
     if (e.key === "Escape") {
-      if (document.body.classList.contains("zen")) { setZen(false); return; }
       if (infra.mode === "module") { leaveModule(); return; }
-      if (app.orbital) { toggleOrbital(); return; }
       if (document.body.classList.contains("rail-open")) { setRail(false); return; }
       if (app.selected) { closeInspector(); return; }
       return;
@@ -2735,7 +2489,7 @@
 
   // The phases of IMPLEMENTATION_PLAN.md, each gating the next. Discovery runs locally, before the
   // server starts; the rest run here, in the server's worker, once their milestone has built them.
-  const served = { phases: false, project: null, graphView: null, hideRoots: [] };
+  const served = { phases: false, project: null };
   const phases = { selected: null, timer: 0, token: 0 };
   const PHASES = [
     { n: 1, title: "Discovery", stages: ["discovered"],
@@ -5568,14 +5322,14 @@
       return;
     }
     app.model = buildModel(payload);
-    infra.on = Boolean(served.graphView) && app.model.nodes.some((n) => n.sources.some((s) => sourceKey(s) === "terraform"));
-    infra.switchable = served.graphView === "toggle";
-    infra.mode = served.graphView === "infrastructure" ? "infrastructure" : "inference";
+    // Infrastructure mapped from Terraform gets its own layout (module by module), switchable with the inference path
+    infra.on = app.model.nodes.some((n) => n.sources.some((s) => sourceKey(s) === "terraform"));
+    infra.switchable = true;
+    infra.mode = "inference";
     if (infra.on) prepareInfra(app.model);
     app.layout = new Layout(app.model.nodes, app.model.links);
     if (infra.on) app.layout.charge = -420;
     app.selected = app.hovered = null;
-    app.orbital = false;
     app.hidden = { types: new Set(), sources: new Set(), classes: new Set() };
     document.body.classList.remove("is-empty");
     $("empty").hidden = true;
@@ -5584,7 +5338,6 @@
     renderRun();
     renderReview();
     renderInfraControls();
-    const presenting = new URLSearchParams(location.hash.slice(1)).has("present"); // before the hash is rewritten
     const hash = readHash();
     app.hidden = hash.hidden;
     applyFilters({ reheat: false });
@@ -5603,10 +5356,6 @@
       const overlaid = Boolean(target) && getComputedStyle(inspector).position === "fixed";
       if (target) select(target, { center: overlaid });
       if (motionOK() && !well.hidden) app.pendingFit = overlaid ? target : lead ? "inference" : true;
-      if (infra.on && presenting) {
-        app.pendingFit = false;
-        window.orbisPresentation = runPresentation().then(() => true);
-      }
       requestDraw();
     });
   }
@@ -5668,8 +5417,6 @@
     if (payload && payload.app && payload.app.phases) {
       served.phases = true;
       served.project = payload.app.project || null;
-      served.graphView = payload.app.graph_view || null;
-      served.hideRoots = Array.isArray(payload.app.graph_hide_roots) ? payload.app.graph_hide_roots : [];
       $("view-phases").hidden = false;
       $("view-phases").closest(".segmented").classList.add("has-phases");
       placeThumb(false);
@@ -5678,9 +5425,6 @@
     if (payload) load(normalizePayload(payload)); else showEmpty();
     if (!app.model && served.phases && readHash().view === "phases") setView("phases");
 
-    console.log(
-      "%c◌ Orbis%c  Read-only, all the way down. Try clicking the logo, or typing “enso”.",
-      "font:600 13px sans-serif;color:#E5633F", "font:12px sans-serif;color:inherit");
   }
 
   init();

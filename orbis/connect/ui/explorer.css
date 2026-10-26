@@ -315,7 +315,7 @@ kbd {
   -webkit-tap-highlight-color: transparent;
 }
 .brand-mark { width: 34px; height: 34px; overflow: visible; }
-.brand-mark use, .empty-mark use, .zen-watermark use { fill: currentColor; }
+.brand-mark use, .empty-mark use { fill: currentColor; }
 .brand-word { width: 74px; height: 12px; fill: currentColor; }
 .brand-word use { fill: currentColor; }
 
@@ -460,18 +460,6 @@ kbd {
 }
 .theme-switch:active .ts-knob { scale: .94; }
 .theme-switch:active .ts-knob::after { opacity: 1; }
-.ts-knob::before { /* the corona, for a total eclipse */
-  inset: -5px;
-  background: radial-gradient(circle, var(--orb) 0 35%, transparent 70%);
-}
-.theme-switch.corona .ts-knob::before { animation: corona 1.6s var(--ease-out); }
-
-@keyframes corona {
-  0%   { opacity: 0; scale: .6; }
-  30%  { opacity: .55; scale: 1.5; }
-  100% { opacity: 0; scale: 2.1; }
-}
-
 /* --- layout ---------------------------------------------------------------------- */
 
 .layout {
@@ -840,12 +828,11 @@ body.is-empty #shortcuts-open { display: none; }
 .shortcuts dl div { display: grid; grid-template-columns: 96px 1fr; align-items: center; gap: 12px; }
 .shortcuts dt { display: flex; gap: 6px; }
 
-/* --- the load moment, zen mode, eclipse ---------------------------------------------- */
+/* --- the load moment, and the theme switch ------------------------------------------ */
 
 /* The one orchestrated moment: the ensō is brushed in, then the orb settles. */
 .is-loading .brand-mark .reveal-stroke { animation: brush-in 1.1s var(--ease-in-out) both; }
 .is-loading .brand-mark .orb { animation: orb-settle .7s .85s var(--ease-out) both; }
-.brand.is-reinking .reveal-stroke { animation: brush-in .9s var(--ease-in-out) both; }
 
 @keyframes brush-in { from { stroke-dashoffset: 1; } to { stroke-dashoffset: 0; } }
 @keyframes orb-settle {
@@ -853,31 +840,6 @@ body.is-empty #shortcuts-open { display: none; }
   70%  { opacity: 1; scale: 1.12; }
   to   { scale: 1; }
 }
-
-.zen-watermark {
-  position: absolute;
-  inset: 0;
-  display: grid;
-  place-items: center;
-  color: var(--ink);
-  opacity: 0;
-  pointer-events: none;
-  transition: opacity 1.2s var(--ease-out);
-}
-.zen-watermark svg { width: min(70%, 70vh); height: auto; overflow: visible; }
-.zen-watermark .orb-pivot { animation: none; }
-
-body.zen .bar,
-body.zen .rail,
-body.zen .inspector,
-body.zen .zoom,
-body.zen .hint { opacity: 0; pointer-events: none; }
-body.zen .bar, body.zen .rail, body.zen .zoom, body.zen .hint { transition: opacity .8s var(--ease-out); }
-body.zen .zen-watermark { opacity: .06; }
-body.zen .stage { position: fixed; inset: var(--gutter); z-index: 20; }
-body.zen .zen-watermark .reveal-stroke { animation: brush-in 2.6s var(--ease-in-out) both; }
-body.zen .zen-watermark .orb-pivot { animation: drift 60s linear infinite; }
-@keyframes drift { to { rotate: -360deg; } }
 
 ::view-transition-old(root),
 ::view-transition-new(root) { animation: none; mix-blend-mode: normal; }
@@ -1365,12 +1327,6 @@ details.bill.more[open] > summary { color: var(--ink-2); }
 .view-toggle[aria-pressed] .swatch { opacity: 1; }
 .view-toggle[aria-pressed="true"] { background: var(--wash); }
 .view-toggle[aria-pressed="true"] .swatch { color: var(--accent-text); }
-/* presentation (#present): the graph alone, edge to edge */
-body.presenting .bar, body.presenting .rail, body.presenting .inspector, body.presenting .zoom,
-body.presenting .hint, body.presenting .mode-switch, body.presenting .zen-watermark { display: none !important; }
-body.presenting .stage { position: fixed; inset: 0; z-index: 20; }
-body.presenting .well { border-radius: 0; box-shadow: none; }
-
 /* ---------------------------------------------------------------- phases: nothing pokes out of a card */
 .phase-card, .phase-card-body, .phase-results, .phase-results > *, .result-section, .summary-row > *, .switch-row > *,
 .cat-row > *, .panel, .detail-block { min-width: 0; }
