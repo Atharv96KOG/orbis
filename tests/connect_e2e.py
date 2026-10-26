@@ -28,7 +28,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 import boto3
 from botocore.stub import Stubber
 
-from orbis.connect import cli
+from orbis.connect import cli, pipeline
 from orbis.connect.connectors.aws.connector import AwsConnector
 from orbis.connect.connectors.github import GitHubConnector
 
@@ -86,7 +86,7 @@ def run(output: Path) -> int:
         for module in ("orbis.connect.cli", "orbis.connect.connectors.terraform",
                        "orbis.connect.connectors.github", "orbis.connect.connectors.aws.connector"):
             stack.enter_context(mock.patch(f"{module}.datetime", FrozenDatetime))
-        stack.enter_context(mock.patch.object(cli, "time", types.SimpleNamespace(monotonic=lambda: 0.0)))
+        stack.enter_context(mock.patch.object(pipeline, "time", types.SimpleNamespace(monotonic=lambda: 0.0)))
         stack.enter_context(mock.patch.dict(cli.FACTORIES, {"aws": _aws_factory, "github": _github_factory}))
         return cli.main(["--config", str(FIXTURE / "config.yaml"), "--output", str(output)])
 

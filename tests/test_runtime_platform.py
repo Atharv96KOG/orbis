@@ -1,21 +1,19 @@
-"""The runtime layer in the platform: evidence pinned by Discovered, runtime.json, the API, the graph, orbis-serve."""
+"""The runtime layer in the platform: evidence pinned by Discovered, runtime.json, the API, the graph."""
 import json
 import shutil
 import uuid
 from pathlib import Path
 
 import pytest
-import yaml
 from fastapi.testclient import TestClient
 from platform_fixtures import KEY
+from test_platform_discovery import bare_repo
 
-from orbis import serve
-from orbis.platform import auth, discovery, evidence, jobs
+from orbis.platform import jobs, sources
 from orbis.platform.app import create_app
-from orbis.platform.db import Base, make_engine, session_factory
+from orbis.platform.db import Base, make_engine
 from orbis.platform.inference import overlay
-from orbis.platform.models import Detection, Project, StageRun
-from orbis.platform.objectstore import LocalObjectStore
+from orbis.platform.models import Detection, StageRun
 from orbis.platform.settings import Settings
 from orbis.runtime import analyze
 
@@ -34,15 +32,11 @@ ALLOCATION = json.dumps({"services": ["chatbot"]}).encode()
 PLAN = (RUNTIME / "terraform_plan.json").read_bytes()
 
 
-def zip_dir(root: Path) -> bytes:
-    import io
-    import zipfile
-    buffer = io.BytesIO()
-    with zipfile.ZipFile(buffer, "w") as z:
-        for p in sorted(root.rglob("*")):
-            if p.is_file():
-                z.writestr(f"repo-main/{p.relative_to(root).as_posix()}", p.read_bytes())
-    return buffer.getvalue()
+def connect_repository(client, project_id, tmp_path) -> None:
+    url, _ = bare_repo(tmp_path, REPO)
+    response = client.post(f"/api/projects/{project_id}/sources/git",
+                           json={"url": url, "token": "glpat-test", "name": "chatbot"})
+    assert response.status_code == 201, response.text
 
 
 @pytest.fixture
@@ -55,7 +49,8 @@ def platform(tmp_path, monkeypatch):
                         session_secret="s", worker="off", scan_dir=str(tmp_path / "scans"))
     (tmp_path / "scans").mkdir()
     app = create_app(settings)
-    monkeypatch.setitem(discovery._config, "github_app", None)
+    monkeypatch.setitem(sources._config, "github_app", None)
+    monkeypatch.setitem(sources._config, "allow_file_urls", True)
     with TestClient(app) as client:
         client.get("/auth/login/github")
         client.app_state = app.state
@@ -81,16 +76,16 @@ def test_before_any_run_the_runtime_view_is_empty(platform):
 
 
 @needs_semgrep
-def test_discovered_pins_runtime_evidence_and_reconciles_it(platform):
+def test_discovered_pins_runtime_evidence_and_reconciles_it(platform, tmp_path):
     project_id = platform.post("/api/projects", json={"name": "chatbot"}).json()["id"]
-    platform.put(f"/api/projects/{project_id}/source/zip", content=zip_dir(REPO))
+    connect_repository(platform, project_id, tmp_path)
     traces = put_evidence(platform, project_id, "otel_traces", "traces.jsonl", TRACES)
     allocation = put_evidence(platform, project_id, "cost_allocation", "allocation.json", ALLOCATION)
     plan = put_evidence(platform, project_id, "terraform_json", "plan.json", PLAN)
     put_evidence(platform, project_id, "gateway_logs", "litellm.jsonl", b"{}")  # Profiled's, not pinned here
 
     started = platform.post(f"/api/projects/{project_id}/stages/discovered/runs", json={}).json()["run"]
-    assert {i for i in started["inputs"]["snapshot_ids"] if not i.startswith("upload:")} == {
+    assert {i for i in started["inputs"]["snapshot_ids"] if not i.startswith("repo:")} == {
         f"evidence:{e['id']}" for e in (traces, allocation, plan)}
     run_jobs(platform)
 
@@ -115,7 +110,7 @@ def test_discovered_pins_runtime_evidence_and_reconciles_it(platform):
 
 
 def test_inference_draws_runtime_edges_as_observed():
-    service = {"id": "s1", "type": "application", "name": "checkout-api", "properties": {"kind": "service"}}
+    service = {"id": "s1", "type": "application", "name": "checkout-api", "properties": {"kind": "workload"}}
     repo = {"id": "r1", "type": "source", "name": "acme", "properties": {"kind": "repository"}}
     found = analyze([], otel=[("otlp.json", (RUNTIME / "otlp.json").read_bytes())],
                     dns=[("route53.jsonl", (RUNTIME / "route53.jsonl").read_bytes())])
@@ -128,78 +123,10 @@ def test_inference_draws_runtime_edges_as_observed():
     assert {o["service"] for o in out["inference"]["observed"]} == {"checkout-api"}  # the unattributed DNS client: none
 
 
-# --- local discovery ----------------------------------------------------------------------
-
-@pytest.fixture
-def local(tmp_path):
-    url = f"sqlite:///{tmp_path / 'orbis.db'}"
-    engine = make_engine(url)
-    Base.metadata.create_all(engine)
-    settings = Settings(database_url=url, object_store=str(tmp_path / "objects"), session_secret="s", worker="off",
-                        auth="local")
-    discovery.configure(settings)
-    with session_factory(engine)() as session:
-        user = auth.local_user(session)
-        project = Project(id=uuid.uuid4(), org_id=user.org_id, name="chatbot")
-        session.add(project)
-        session.commit()
-        yield session, LocalObjectStore(tmp_path / "objects"), project, user
-    engine.dispose()
-
-
 @needs_semgrep
-def test_new_evidence_reruns_local_discovery_and_the_same_evidence_keeps_it(local, tmp_path):
-    session, store, project, user = local
-    repo = tmp_path / "checkout"
-    shutil.copytree(REPO, repo)
-    first, kept = discovery.discover_local(session, store, project, repo, user=user, repo_name="chatbot")
-    assert not kept and first.status.value == "succeeded"
-
-    evidence.store_evidence(session, store, project, "otel_traces", "traces.jsonl", TRACES, actor="system")
-    session.commit()
-    second, kept = discovery.discover_local(session, store, project, repo, user=user, repo_name="chatbot")
-    assert not kept and second.id != first.id and any(s.startswith("evidence:") for s in second.snapshot_ids)
-    assert second.headline["traffic_without_code"].amount == 1
-
-    evidence.store_evidence(session, store, project, "otel_traces", "again.jsonl", TRACES, actor="system")  # same bytes
-    session.commit()
-    third, kept = discovery.discover_local(session, store, project, repo, user=user, repo_name="chatbot")
-    assert kept and third.id == second.id
-
-
-@needs_semgrep
-def test_orbis_serve_stores_evidence_before_discovery(tmp_path, monkeypatch, capsys):
-    repo = tmp_path / "checkout"
-    shutil.copytree(REPO, repo)
-    traces = tmp_path / "traces.jsonl"
-    traces.write_bytes(TRACES)
-    config = tmp_path / "orbis-connect.yaml"
-    config.write_text(yaml.safe_dump({"output": "out", "connectors": {"twin": {"root": str(repo)}}}))
-    monkeypatch.setenv("ORBIS_DATABASE_URL", f"sqlite:///{tmp_path / 'orbis.db'}")
-    monkeypatch.setenv("ORBIS_OBJECT_STORE", str(tmp_path / "objects"))
-    import uvicorn
-    started = {}
-    monkeypatch.setattr(uvicorn, "run", lambda app, **kwargs: started.update(app=app))
-    monkeypatch.setattr(serve, "port_free", lambda port: True)
-
-    assert serve.main(["--config", str(config), "--evidence", "nope=x"]) == 2
-    assert "unknown evidence kind 'nope'" in capsys.readouterr().err
-    assert serve.main(["--config", str(config), "--evidence", f"otel_traces={tmp_path / 'missing'}"]) == 2
-    assert "evidence file not found" in capsys.readouterr().err
-
-    assert serve.main(["--config", str(config), "--name", "chatbot", "--evidence", f"otel_traces={traces}"]) == 0
-    out = capsys.readouterr().out
-    assert "evidence: otel_traces traces.jsonl" in out and "runtime evidence: 1 matched, 1 traffic without code" in out
-    with TestClient(started["app"], base_url="http://127.0.0.1:8008") as client:
-        project = client.get("/api/projects").json()["projects"][0]
-        view = client.get(f"/api/projects/{project['id']}/runtime").json()
-        assert view["summary"]["traffic_no_code"] == 1 and view["evidence"][0]["name"] == "traces.jsonl"
-
-
-@needs_semgrep
-def test_a_malformed_terraform_upload_is_reported_not_fatal(platform):
+def test_a_malformed_terraform_upload_is_reported_not_fatal(platform, tmp_path):
     project_id = platform.post("/api/projects", json={"name": "chatbot"}).json()["id"]
-    platform.put(f"/api/projects/{project_id}/source/zip", content=zip_dir(REPO))
+    connect_repository(platform, project_id, tmp_path)
     put_evidence(platform, project_id, "terraform_json", "truncated.json", PLAN[: len(PLAN) // 2])
     started = platform.post(f"/api/projects/{project_id}/stages/discovered/runs", json={}).json()["run"]
     run_jobs(platform)

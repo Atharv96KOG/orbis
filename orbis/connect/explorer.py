@@ -22,10 +22,33 @@ from typing import Any
 UI = Path(__file__).resolve().parent / "ui"
 
 
+SCRIPT_HEADER = """/*
+ * Orbis graph explorer. No dependencies, no network: the graph arrives inline
+ * (written by orbis-connect, or served by the Orbis app) or from a file the
+ * user opens.
+ *
+ * Served by the Orbis app, the same page leads with inference and adds the
+ * Repositories and Phases views: the model calls Discovery found come in the
+ * payload (endpoint nodes, CALLS edges, and the inference path, which wear
+ * the orb's color), and the views talk to the app's API, the only network this
+ * page ever uses, and only when it's served.
+ *
+ * Every string that comes from the graph is inserted with textContent or as a
+ * DOM node, never as HTML.
+ */
+"""
+
+
+def script() -> str:
+    """The page's script: the files in ui/js, in order, as one closure (they share its scope; no build step)."""
+    parts = [path.read_text() for path in sorted((UI / "js").glob("*.js"))]
+    return SCRIPT_HEADER + '(() => {\n  "use strict";\n\n' + "\n".join(parts) + "})();\n"
+
+
 def _template() -> str:
     font = base64.b64encode((UI / "fonts" / "InstrumentSans-latin.woff2").read_bytes()).decode("ascii")
     css = (UI / "explorer.css").read_text().replace("__FONT_INSTRUMENT_SANS__", f"data:font/woff2;base64,{font}", 1)
-    js = (UI / "explorer.js").read_text()
+    js = script()
     html = (UI / "explorer.html").read_text()
     return html.replace("/*__CSS__*/", css, 1).replace("/*__JS__*/", js, 1)
 

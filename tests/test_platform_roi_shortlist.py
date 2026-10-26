@@ -276,8 +276,9 @@ def test_registration_follows_the_lock_and_lets_a_gpu_configuration_be_tried(pla
     assert bad.status_code == 422 and "gpu must be one of" in bad.json()["detail"]
 
 
-def test_simulated_stage_says_vidur_isnt_set_up_until_it_is(platform):
-    """Stage 6 end to end at the API level: wired in, reachable, honest when Vidur isn't configured."""
+def test_simulated_sizes_the_lock_without_a_simulator_and_vidur_stays_opt_in(platform):
+    """Stage 6 end to end at the API level: the deployment (replicas, settings, launch commands, cost) needs no
+    simulator; asking for a Vidur run explicitly is still refused honestly when Vidur isn't configured."""
     project_id = project_with_traffic(platform, "gpt-4o", requests_per_day=400_000)
     run_stage(platform, project_id, "roi_assessed")
     run_stage(platform, project_id, "shortlisted")
@@ -286,11 +287,22 @@ def test_simulated_stage_says_vidur_isnt_set_up_until_it_is(platform):
     run_stage(platform, project_id, "locked", {"candidate_id": pick["id"]})
     run_stage(platform, project_id, "registered")
 
-    sim = platform.get(f"/api/projects/{project_id}/simulation").json()
-    assert sim["result"] is None and "ORBIS_VIDUR_DIR" in sim["reason"]
+    preview = platform.get(f"/api/projects/{project_id}/simulation").json()
+    assert preview["preview"] is True and preview["result"]["mode"] == "deploy"
 
-    refused = run_stage(platform, project_id, "simulated", expect=409)
-    assert "ORBIS_VIDUR_DIR" in refused["detail"]
+    run = run_stage(platform, project_id, "simulated")
+    assert run["status"] == "succeeded", run.get("error")
+    result = platform.get(f"/api/projects/{project_id}/simulation").json()["result"]
+    assert result["available"] and result["tier"] == "T0_prior"
+    if not result["refused"]:
+        dep = result["deployment"]
+        assert dep["safe_replicas"] >= 2 and "vllm serve" in dep["launch"]["vllm"]
+        assert {"--tensor-parallel-size", "--max-num-seqs"} <= {f["flag"] for f in dep["flags"]}
+        assert result["cross_check"]["available"] is False
+
+    run_stage(platform, project_id, "simulated", {"mode": "single"})  # an explicit simulator run: honest when it can't
+    single = platform.get(f"/api/projects/{project_id}/simulation").json()["result"]
+    assert single["available"] is False and single["reason"]
 
 
 def test_registration_never_shows_an_old_locks_plan_after_a_new_lock_fails(platform):
@@ -326,29 +338,28 @@ def test_registration_never_shows_an_old_locks_plan_after_a_new_lock_fails(platf
     assert doc["plan"]["path"] == "managed_endpoint" and doc["run_id"] == probe["id"]
 
 
-def test_a_vidur_eligible_model_is_always_offered_unrated_without_hiding_the_others(platform):
-    """orbis.catalog.open_models.candidates_for's carve-out, exercised through the real shortlist: llama-3-8b (a
-    real Vidur profile, A100 only) appears lockable alongside every normally-rated candidate, never displacing one,
-    and its GPU options correctly mark only A100 as Vidur-ready."""
+def test_a_simulator_profile_never_earns_a_model_a_place_on_the_shortlist(platform):
+    """A customer's shortlist holds models on quality and cost only. llama-3-8b has a real Vidur profile but no
+    quality data and is long superseded: it must not appear just because a simulator could run it."""
     project_id = project_with_traffic(platform, "gpt-4o", requests_per_day=400_000)
     run_stage(platform, project_id, "roi_assessed")
     shortlist_run = run_stage(platform, project_id, "shortlisted")
     assert shortlist_run["status"] == "succeeded", shortlist_run["error"]
-    group = platform.get(f"/api/projects/{project_id}/shortlist").json()["shortlist"]["groups"][0]
-    ids = [c["model"] for c in group["candidates"]]
-    assert "llama-3-8b" in ids                                   # the carve-out: always offered
-    assert len([c for c in group["candidates"] if c["kind"] == "self_host"]) >= 2  # existing picks untouched
+    groups = platform.get(f"/api/projects/{project_id}/shortlist").json()["shortlist"]["groups"]
+    models = {c["model"] for g in groups for c in g["candidates"]}
+    assert not models & {"llama-3-8b", "llama-2-7b"}
 
-    pick = next(c for c in group["candidates"] if c["model"] == "llama-3-8b")
-    assert pick["quality_profile"]["verdict"] == "not_measured" or not (pick.get("quality_estimate") or {}).get("available")
 
-    run_stage(platform, project_id, "locked", {"candidate_id": pick["id"]})
-    reg = run_stage(platform, project_id, "registered")
-    assert reg["status"] == "succeeded", reg["error"]
-    plan = platform.get(f"/api/projects/{project_id}/registration").json()["plan"]
-    assert plan["selected"]["model"] == "llama-3-8b"
-    gpus = {o["id"]: o["vidur_ready"] for o in plan["gpu_options"]}
-    assert gpus["A100-80GB"] is True and gpus["H100-SXM-80GB"] is False and gpus.get("A40", False) is False
+def _with_llama_3_8b(monkeypatch):
+    """Offer llama-3-8b on the shortlist for a test that needs a Vidur-profiled lock (never in production)."""
+    from orbis.catalog.open_models import MODELS
+    from orbis.economics import shortlist as economics_shortlist
+    real = economics_shortlist.candidates_for
+
+    def with_it(*args, **kwargs):
+        cls, models, why = real(*args, **kwargs)
+        return cls, models[:2] + [MODELS["llama-3-8b"]], why
+    monkeypatch.setattr(economics_shortlist, "candidates_for", with_it)
 
 
 def test_simulated_follows_what_was_actually_registered_not_the_original_lock(platform, monkeypatch):
@@ -357,6 +368,7 @@ def test_simulated_follows_what_was_actually_registered_not_the_original_lock(pl
     from orbis.platform import simulation
     monkeypatch.setitem(simulation._config, "vidur_dir", "/fake")
     monkeypatch.setitem(simulation._config, "vidur_python", "/fake/python")
+    _with_llama_3_8b(monkeypatch)
     project_id = project_with_traffic(platform, "gpt-4o", requests_per_day=400_000)
     run_stage(platform, project_id, "roi_assessed")
     run_stage(platform, project_id, "shortlisted")
@@ -365,16 +377,16 @@ def test_simulated_follows_what_was_actually_registered_not_the_original_lock(pl
     run_stage(platform, project_id, "locked", {"candidate_id": pick["id"]})
     run_stage(platform, project_id, "registered")  # whatever GPU the shortlist's ILP picked (cost-optimal, not A100)
 
-    before = platform.get(f"/api/projects/{project_id}/simulation").json()
-    assert before["result"] is None
+    before = platform.get(f"/api/projects/{project_id}/simulation").json()["result"]
+    assert before["cross_check"]["available"] is False
 
     reg = run_stage(platform, project_id, "registered", {"config": {"gpu": "A100-80GB", "precision": "bf16"}})
     assert reg["status"] == "succeeded", reg["error"]
     plan = platform.get(f"/api/projects/{project_id}/registration").json()["plan"]
     assert plan["hardware"][0]["gpu"] == "A100-80GB"
 
-    after = platform.get(f"/api/projects/{project_id}/simulation").json()
-    assert after["result"] is None and "eligible:" in after["reason"] and "a100" in after["reason"]
+    after = platform.get(f"/api/projects/{project_id}/simulation").json()["result"]["cross_check"]
+    assert after["available"] is True and "a100" in after["reason"]
 
 
 def test_lock_records_prefilled_requirements_routes_and_baseline_by_default(platform):
@@ -415,45 +427,3 @@ def test_lock_accepts_the_customers_own_confirmed_or_edited_requirements(platfor
     bad = run_stage(platform, project_id, "locked", {"candidate_id": pick["id"], "requirements": "not-an-object"},
                     expect=409)
     assert "must be an object" in bad["detail"]
-
-
-def test_registration_replay_refuses_a_route_with_no_request_sample(platform):
-    """5.2/3.5's precondition, at the API level: the demo project here only has a usage export (no gateway logs
-    or traces), so its route has measured volume but no per-request sample -- replay mode must refuse rather than
-    measure a guessed workload, naming the route that's missing one."""
-    project_id = project_with_traffic(platform, "gpt-4o", requests_per_day=400_000)
-    run_stage(platform, project_id, "roi_assessed")
-    run_stage(platform, project_id, "shortlisted")
-    group = platform.get(f"/api/projects/{project_id}/shortlist").json()["shortlist"]["groups"][0]
-    assert group["performance_requirements"]["ttft_ms"] > 0  # the lock will have requirements to record
-    pick = next(c for c in group["candidates"] if c["kind"] == "self_host")
-    run_stage(platform, project_id, "locked", {"candidate_id": pick["id"]})
-
-    refused = run_stage(platform, project_id, "registered", {"mode": "replay", "replay_fixture": "x.json"},
-                        expect=409)
-    assert "gateway logs or traces" in refused["detail"] and "openai/gpt-4o" in refused["detail"]
-
-
-def test_registration_measure_runs_the_stub_provider_and_caches_it(platform):
-    """Stage 5's real-hardware touch (orbis.platform.measurement), at the API level: with no real provider
-    configured, it answers from the stub -- spends nothing, never claims T1 -- and the same (model, GPU, TP,
-    precision) is measured only once."""
-    project_id = project_with_traffic(platform, "gpt-4o", requests_per_day=400_000)
-    run_stage(platform, project_id, "roi_assessed")
-    run_stage(platform, project_id, "shortlisted")
-    group = platform.get(f"/api/projects/{project_id}/shortlist").json()["shortlist"]["groups"][0]
-    pick = next(c for c in group["candidates"] if c["kind"] == "self_host")
-    run_stage(platform, project_id, "locked", {"candidate_id": pick["id"]})
-    run_stage(platform, project_id, "registered")
-
-    first = platform.post(f"/api/projects/{project_id}/registration/measure", json={}).json()
-    profile = first["measured_profile"]
-    assert profile["stub"] is True and profile["tier"] == "T0_prior" and profile["cost_usd"] == 0.0
-    assert len(profile["points"]) == 4
-
-    again = platform.post(f"/api/projects/{project_id}/registration/measure", json={}).json()
-    assert again["measured_profile"]["measured_at"] == profile["measured_at"]  # cached, not re-measured
-
-    bad = platform.post(f"/api/projects/{project_id}/registration/measure",
-                        json={"config": {"gpu": "not-a-gpu", "precision": "fp8"}})
-    assert bad.status_code == 422

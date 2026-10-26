@@ -1,90 +1,78 @@
-# Orbis MVP
+# Orbis
 
-> **Start with [`NEXT_STEPS.md`](NEXT_STEPS.md)**: the current build (the platform, Stages 1–4), how to run it
-> (`demo/platform/start.sh`), what's known to be weak, and the plan for Stages 5–9. The rest of this file describes
-> the first prototype (`demo/run_demo.py`).
+Orbis finds where a system calls AI models, then works out whether, where and
+how that inference should run more cheaply, with every number labeled by how
+it was obtained.
 
-A working, end-to-end slice of Orbis: submit a repo, get a twin, get a
-workload fingerprint, get a configuration recommendation with an honest
-confidence level -- including the refusal case, which is the single most
-important behavior in the whole product.
+A customer grants Orbis **read-only access to their repositories**. Orbis
+fetches them, reads what they declare (code, Terraform, compose and Kubernetes
+manifests) and builds the **System Graph**: repositories, components,
+workloads, infrastructure, and every model call, each edge citing the file and
+line it rests on. The phases after Discovery read the customer's traffic and
+bills to price the alternatives, shortlist and lock one, size it, and watch it.
 
 ## Run it
 
-```bash
-pip install -r requirements.txt
-python3 demo/run_demo.py
+**Step by step, with every command, option and fix: [`docs/RUNBOOK.md`](docs/RUNBOOK.md).** In short:
+
+```sh
+pip install -e '.[dev]'            # Python 3.11+; and Semgrep: brew install semgrep (or pip install semgrep)
+export ORBIS_CREDENTIAL_KEYS="$(python -c "import base64, os; print(base64.urlsafe_b64encode(os.urandom(32)).decode())")"
+./orbis-serve                      # http://127.0.0.1:8008
 ```
 
-This will:
-1. Build a twin from `demo/sample_repo` (a small FastAPI service that
-   looks up an order in Postgres, then calls a vLLM-served Llama-3-70B
-   backend -- a realistic RAG-style support-agent app).
-2. Print the dependency graph it found, including the `depends_on` edge
-   from the API to the inference service (derived from the `LLM_ENDPOINT`
-   env var literally naming the target service in the k8s manifest).
-3. Synthesize a workload fingerprint (this repo has no traffic history
-   yet, so it's archetype-matched and explicitly labeled `T0_prior`).
-4. Run a real Optuna multi-objective search over GPU type/count,
-   quantization, and batch size, and recommend the cheapest config that
-   meets the latency SLO.
-5. Ask a second, deliberately out-of-scope question (a 405B model on the
-   same fleet) and show Orbis **refuse to answer**, with the specific
-   experiment that would resolve it.
-6. Write `demo/orbis_report.html` -- a static, shareable report of all of
-   the above.
+Then, in the page: create a project, connect its repositories, and run
+Discovery. Keep the credential key somewhere safe: stored repository tokens
+open only with it.
 
-Run the tests: `python3 -m pytest tests/ -v` (9 tests, all real assertions
-against the actual pipeline, not smoke tests).
+Repositories connect in one of three ways:
 
-## What's real here, and what's a documented stand-in
-
-Being direct about this matters more than it costs -- see `ORBIS_PLAN.md`
-Area 4 for why "confidence, honestly labeled" is the whole point of the
-product.
-
-| Component | Status |
+| | Read-only guarantee |
 |---|---|
-| `twin/repo_scan.py` | **Real.** Hashes and classifies every file in a repo. |
-| `twin/ts_extract.py` | **Real.** Actual tree-sitter parsing (Python) -- finds classes, methods, imports, and call sites, including resolving `client.chat.completions.create()` down to the `create` callee name. |
-| `twin/iac_parse.py` | **Real.** Parses real Dockerfiles, docker-compose, and Kubernetes manifests. Detects vLLM/SGLang/Triton/TGI/TensorRT-LLM base images automatically. |
-| `twin/graph.py` | **Real.** Fuses static code structure + declared IaC config into one graph, including the env-var-reference cross-link (`LLM_ENDPOINT=http://inference-svc:8000` &rarr; a `depends_on` edge) -- this is the single highest-value edge in the whole graph. |
-| `fingerprint/fit.py` | **Real.** Actual scipy distribution fitting (KS-test model selection among Exponential/Gamma/Weibull for arrivals; log-normal for token sizes). |
-| `fingerprint/archetypes.py` | **Real fitting, documented priors.** The archetype parameters (median tokens, CV) are taken from the published trace papers cited in `ORBIS_PLAN.md` Area 1B (Azure/Splitwise, BurstGPT, TraceLab) -- they are not measurements of this demo repo, and are labeled as such everywhere they're used. |
-| `sim/queueing.py` | **Real.** Actual M/M/c (Erlang C) and M/G/1 (Pollaczek-Khinchine) formulas. |
-| `sim/llm_serving.py` | **Documented analytical stand-in, not real Vidur.** This sandbox has no GPU, so Vidur (which requires a real hardware profiling pass) cannot run here. This module implements the same *direction* of every real effect -- prefill is compute-bound, decode is memory-bound, quantization trades speed for quality per the cited Red Hat/IST Austria study -- using a roofline-style calculation. **Every value it returns is tagged `confidence='LOW_analytical_stub'`** specifically so the confidence layer won't let it pass as calibrated. See the module docstring for exactly what to replace with a real Vidur call. |
-| `decision/search.py` | **Real.** Actual Optuna NSGA-II multi-objective search, with real hard-pruning on VRAM feasibility (tested in `tests/test_orbis.py`). |
-| `decision/confidence.py` | **Real.** Direct implementation of split conformal prediction (same algorithm MAPIE implements for a pre-fit estimator) plus the support-envelope refusal check. This is not a mock -- the refusal in the demo is the code actually deciding it doesn't have grounds to answer. |
-| `orchestrator/explain.py` | **Template, not an LLM call.** No LLM API credentials are wired into this sandbox. This renders the exact same structured data an LLM prompt would receive; swapping in a real model call changes this one function, not the pipeline. |
-| `orchestrator/report.py` | **Real.** Generates the static HTML report from the actual run data. |
+| **The Orbis GitHub App** (`ORBIS_GITHUB_APP_ID`, `ORBIS_GITHUB_APP_PRIVATE_KEY_FILE`) | enforced: Orbis refuses an installation that can write, and mints a one-hour, one-repository, read-only token per use |
+| **An access token**, any HTTPS git host | the token is stored encrypted and used only to fetch; Orbis refuses a token the host says can write (GitHub classic, GitLab) and marks the others unverified |
+| **No token**, for a public repository | Orbis holds no credential at all |
 
-## Architecture
+Orbis only ever runs `git ls-remote` and `git fetch` against a repository, and
+never runs anything it fetched. Details: [`orbis/platform/README.md`](orbis/platform/README.md).
+
+Tests: `PATH=$PWD/.venv/bin:$PATH python -m pytest -q` (a few skip without Semgrep or Node).
+
+## How it fits together
 
 ```
-repo ──► twin/repo_scan.py ──► twin/ts_extract.py ─┐
-      └► twin/iac_parse.py ─────────────────────────┤
-                                                     ▼
-                                            twin/graph.py (the twin)
-                                                     │
-                    fingerprint/archetypes.py ───────┤
-                    fingerprint/fit.py               │
-                                                     ▼
-                          decision/search.py (Optuna, over sim/llm_serving.py)
-                                                     │
-                                                     ▼
-                          decision/confidence.py (conformal + envelope refusal)
-                                                     │
-                                                     ▼
-                 orchestrator/pipeline.py ──► orchestrator/explain.py / report.py
+repositories (read-only)
+   │  orbis/platform/sources.py      GitHub App or token; ls-remote, shallow fetch of a pinned commit
+   ▼
+Discovered run                        orbis/platform/discovery.py
+   ├─ orbis/detect                    model calls, config, self-hosted engines → Detections (reviewable)
+   ├─ orbis/platform/system_graph.py  the System Graph, from:
+   │     orbis/connect/connectors/repository.py   repositories, components, workloads, declared edges
+   │     orbis/connect/connectors/terraform.py    every Terraform root found, its blocks and references
+   │     orbis/connect (identity, relationships, validation)
+   └─ orbis/runtime                   code reconciled with uploaded traffic evidence
+   ▼
+Profiled → ROI-assessed → Shortlisted → Locked → Registered → Simulated → Canaried → Monitored
+   orbis/platform/{profiling,roi,shortlist,registration,simulation,canary,monitoring}.py
+   over orbis/{traffic,economics,catalog,canary,drift}
 ```
 
-Every arrow is a real function call in this repo. Nothing is wired up as
-a mock that merely *looks* connected.
+| Package | What |
+|---|---|
+| `orbis/platform` | the app: API, stage state machine, jobs, sources, credentials, object store, migrations |
+| `orbis/detect` | the detectors: Semgrep rules, config and IaC, engines, usage ([README](orbis/detect/README.md)) |
+| `orbis/connect` | the graph library and the `orbis-connect` command, with live AWS and GitHub connectors too ([README](orbis/connect/README.md)) |
+| `orbis/connect/ui` | the one web page: graph, list and phases views (`ui/js`, concatenated in order, no build step) |
+| `orbis/runtime` | runtime evidence (OTel, DNS, egress) reconciled with the code |
+| `orbis/traffic` | traffic fingerprints from gateway logs, usage exports and traces |
+| `orbis/economics`, `orbis/catalog` | pricing, TCO, breakeven, shortlist; price and model catalogs |
+| `orbis/canary`, `orbis/drift` | canary measurement and drift statistics |
 
-See `NEXT_STEPS.md` for the prioritized list of what to build next.
+Principles that hold everywhere: every number is a provenance `Value`
+(measured > estimated > prior, with a confidence tier); detection proposes and
+a person confirms; a stage runs only on current upstream runs and pins its
+inputs; nothing in the System Graph is inferred without evidence.
 
-## Orbis connect
-
-`./orbis-connect` builds a read-only graph of your infrastructure from AWS,
-Terraform and GitHub. See [`orbis/connect/README.md`](orbis/connect/README.md)
-for configuration, required permissions, and how to add a connector.
+More: [`docs/ORBIS_OVERVIEW.md`](docs/ORBIS_OVERVIEW.md) (each phase, end to
+end), [`IMPLEMENTATION_PLAN.md`](IMPLEMENTATION_PLAN.md) (the design),
+[`NEXT_STEPS.md`](NEXT_STEPS.md) (state of the build).

@@ -9,10 +9,11 @@ import os
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from orbis.twin.repo_scan import SKIP_DIRS as TWIN_SKIP_DIRS
-
-SKIP_DIRS = frozenset(TWIN_SKIP_DIRS | {"site-packages", ".tox", ".nox", "env", ".gradle", ".idea", ".vscode",
-                                        "bower_components", ".yarn", "third_party"})
+SKIP_DIRS = frozenset({
+    ".git", "node_modules", "__pycache__", ".venv", "venv", "dist", "build", ".next", "target", "vendor",
+    ".mypy_cache", ".pytest_cache", "coverage", ".terraform", "site-packages", ".tox", ".nox", "env", ".gradle",
+    ".idea", ".vscode", "bower_components", ".yarn", "third_party",
+})
 MAX_BYTES = 1_000_000
 
 

@@ -22,27 +22,18 @@ A managed endpoint has no hardware: the stage becomes a probe of the endpoint (s
 Everything is a T0 estimate carried over from the shortlist (a roofline model, not measurements), and the result says
 `measured: false`. A real run replaces the estimates with measurements.
 
-Three modes (5.6 of the Stage 5/6 brief):
-  plan    no credentials or budget yet: the quote and expected results above, clearly "not measured". Exempt from
-         the preconditions below -- it's a preview, not a run.
-  replay  tests and demos: reads a recorded measurement file (params.replay_fixture, under
-         tests/fixtures/registration/) through this same code path, labeled as a fixture, tier T1_profiled.
-  run     real hardware (SkyPilot provisioning, vLLM, a replayed request sample, a hard budget cap) -- not built
-         yet; `plan`/`replay` are what exist today.
-
-Preconditions for `replay` (5.2): the lock has requirements recorded (3.1), it's a self-hosted decision (a managed
-endpoint has nothing to measure), and every route with volume has a request sample (3.5) -- else refused, naming
-what's missing, never measuring a guessed workload.
+Measuring. Orbis rents no hardware itself. The plan includes the benchmark kit (what to run, at which load points,
+what it should cost); the customer runs it on the locked GPU and uploads the results as registration_results
+evidence. The next run reads them: the load points are then measured (T1_profiled), and the measured capacity
+calibrates Stage 6.
 
   GET /api/projects/{id}/registration   the plan for the current lock (the run's artifact, or computed from the lock)
 """
 # No `from __future__ import annotations` here: FastAPI resolves the app's dependency aliases (DB, CurrentUser) in
 # register_routes from live annotations.
-import json
 import math
 import uuid
 from datetime import UTC, datetime
-from pathlib import Path
 from typing import Any
 
 from fastapi import FastAPI, HTTPException
@@ -54,10 +45,10 @@ from orbis.catalog.open_models import MODELS
 from orbis.catalog.types import Acquisition, SnapshotKind
 from orbis.economics import constraints as limits
 from orbis.economics import throughput
-from orbis.economics.workload import HOURS_PER_MONTH
+from orbis.economics.workload import HOURS_PER_MONTH, scaled
 from orbis.platform import constraints as panel
-from orbis.platform import measurement, pricing, roi, shortlist, stages
-from orbis.platform.models import DecisionLock, Project, Stage, StageRun
+from orbis.platform import evidence, pricing, roi, shortlist, stages
+from orbis.platform.models import DecisionLock, EvidenceKind, Project, Stage, StageRun
 from orbis.platform.objectstore import ObjectStore, run_key
 from orbis.platform.provenance import Method, Tier, Value
 from orbis.platform.settings import Settings
@@ -66,14 +57,12 @@ from orbis.traffic.fit import MIN_SIZE_SAMPLES
 REGISTRATION = "registration.json"
 LOAD_QUANTILES = (0.25, 0.5, 0.75, 1.0)  # of the hourly load curve: the rate in the quietest..busiest hours
 
-_config: dict[str, Any] = {"store": None, "gpu_rental_provider": "stub", "gpu_rental_budget_usd": 3.0}
+_config: dict[str, Any] = {"store": None}
 
 
 def configure(settings: Settings) -> None:
     from orbis.platform.objectstore import object_store
     _config["store"] = object_store(settings.object_store)
-    _config["gpu_rental_provider"] = settings.gpu_rental_provider
-    _config["gpu_rental_budget_usd"] = settings.gpu_rental_budget_usd
 
 
 # --- the plan -----------------------------------------------------------------------------
@@ -531,6 +520,121 @@ def build_plan(decision: dict, group: dict, assumptions: dict, lock: dict, now: 
     return plan
 
 
+# --- the measurement: what it is worth, what to run, and what came back -------------------
+
+MAX_TESTS = 3  # settings measured in one registration run: the pick, and the nearest alternatives to it
+
+
+def _tests(found: list, model_hf_id: str = "") -> list:
+    """The settings worth measuring: the deployment Stage 6 would pick today, the cheapest one at the other
+    precision, and the pick's own GPUs and precision at a different batch limit."""
+    if not found:
+        return []
+    best = found[0].setting
+    picks = [best]
+    from orbis.economics.launch import NATIVE_QUANTIZATION
+    other_precision = None if model_hf_id in NATIVE_QUANTIZATION else next(  # published quantized: one launch either way
+        (o.setting for o in found if o.setting.precision != best.precision), None)
+    other_batch = next((o.setting for o in found if (o.setting.tp, o.setting.precision) == (best.tp, best.precision)
+                        and o.setting.max_num_seqs != best.max_num_seqs), None)
+    for s in (other_precision, other_batch):
+        if s is not None and all(s.key != p.key for p in picks):
+            picks.append(s)
+    return picks[:MAX_TESTS]
+
+
+def _test_rate(inp: Any, session: Session, store: ObjectStore) -> tuple[float | None, str]:
+    """The price per GPU-hour of the benchmark: the locked rent, or for bought hardware the cheapest on-demand rent
+    of the same GPU in the locked snapshots (nobody buys a server to benchmark it)."""
+    if inp.offer.usd_per_gpu_hour is not None and inp.offer.acquisition is not Acquisition.BUY:
+        return inp.offer.usd_per_gpu_hour, f"the locked {inp.offer.provider} price"
+    offers = pricing.load(session, store, inp.record.get("price_snapshot_ids") or [], SnapshotKind.GPU_OFFERS)
+    rents = [o for o in offers if o.gpu == inp.offer.gpu and o.acquisition is Acquisition.ON_DEMAND
+             and o.usd_per_gpu_hour]
+    if not rents:
+        return None, "no on-demand rent for this GPU in the locked snapshots"
+    cheapest = min(rents, key=lambda o: o.usd_per_gpu_hour)
+    return cheapest.usd_per_gpu_hour, f"renting one on demand from {cheapest.provider} for the test"
+
+
+def measurement_block(session: Session, store: ObjectStore, project: Project,
+                      run: StageRun | None = None) -> dict[str, Any]:
+    """Stage 5's answer for a self-hosted lock: what measuring is worth, the plan and its quote, the commands that
+    run it on the locked GPU, and -- once results are uploaded -- what was measured and the calibration Stage 6
+    sizes with."""
+    from orbis.economics import deploy, launch
+    from orbis.platform import sizing
+    try:
+        inp = sizing.inputs(session, store, project, run=run)
+    except sizing.NotSizable as e:
+        return {"available": False, "reason": str(e)}
+    a, req, w = inp.assumptions, inp.requirements, inp.workload
+    wg = scaled(w, req.growth) if req.growth != 1.0 else w
+    found, why_not = deploy.options(inp.model, inp.offer, wg, a, req, sigma=inp.sigma)
+    base = {"available": True, "requirements": req.to_dict(), "requirement_sources": inp.requirement_sources,
+            "notes": inp.notes, "shape_measured": inp.shape_measured,
+            "hardware": {"gpu": inp.offer.gpu, "provider": inp.offer.provider, "instance_type": inp.offer.instance_type,
+                         "acquisition": inp.offer.acquisition.value, "gpus_per_instance": inp.offer.gpus_per_instance}}
+    if not found:
+        return base | {"refused": True, "reason": "; ".join(why_not) or "no setting on this GPU meets the requirements",
+                       "fixes": ["relax the latency targets in the constraints panel", "allow fp8 precision",
+                                 "go back to Stage 4 and lock a bigger GPU"]}
+    tests = _tests(found, inp.model.hf_id)
+    speed = a.throughput_efficiency.mode
+    rate, rate_basis = _test_rate(inp, session, store)
+    test_rows = [{"key": t.key, "label": t.label, "tp": t.tp, "precision": t.precision,
+                  "max_num_seqs": t.max_num_seqs,
+                  "flags": launch.vllm_flags(inp.model, tp=t.tp, precision=t.precision, max_num_seqs=t.max_num_seqs,
+                                             gpu=inp.offer.gpu, w=w, usage_tags=inp.usage_tags,
+                                             cached_share=inp.cached_share),
+                  "capacity_rps": t.estimate.requests_per_s * speed,
+                  "predicted": {"ttft_ms": round(t.estimate.ttft_ms, 1), "tpot_ms": round(t.estimate.tpot_ms, 2),
+                                "requests_per_s": round(t.estimate.requests_per_s * speed, 3)}} for t in tests]
+    kit = launch.bench_kit(inp.model, test_rows, w, gpu=inp.offer.gpu, usd_per_gpu_hour=rate,
+                           sample_basis=("your measured request sizes" if inp.shape_measured else
+                                         "request sizes estimated from your usage export (add gateway logs for "
+                                         "your real distribution)"))
+    value = deploy.value_of_measuring(inp.model, inp.offer, wg, a, req, found[0], sigma=inp.sigma)
+    saving = value["saving_usd_per_month"]
+    quote = kit["quote_usd"]
+    value["payback_days"] = round(quote / (saving / 30.0), 1) if quote and saving > 0 else None
+    advice = deploy.measure_advice(found[0], value, quote, a, req, inp.offer.acquisition)
+    out = base | {"refused": False, "tests": [{k: v for k, v in t.items() if k != "flags"} for t in test_rows],
+                  "kit": kit, "test_rate_usd_per_gpu_hour": rate, "test_rate_basis": rate_basis,
+                  "value_of_measuring": value, "advice": advice, "measured": False, "tier": Tier.T0_PRIOR.value}
+    points, problems, files = sizing.measurements(session, store, project, run)
+    out["uploads"] = {"files": files, "problems": problems}
+    if not points:
+        return out
+    by_setting: dict[str, list] = {}
+    for p in points:
+        by_setting.setdefault(p["setting"], []).append(p)
+    settings_by_key = {o.setting.key: o.setting for o in found} | {t.key: t for t in tests}
+    calibrations, levels = [], []
+    for key, pts in by_setting.items():
+        setting = settings_by_key.get(key)
+        if setting is None:
+            problems.append(f"results for {key}, which isn't a setting of this lock: re-run the current kit")
+            continue
+        cal = deploy.calibrate(pts, setting, req)
+        calibrations.append(cal | {"label": setting.label})
+        for pt in sorted(pts, key=lambda x: x.get("rate") or 0):
+            levels.append(pt | {"label": setting.label, "predicted_ttft_ms": round(setting.estimate.ttft_ms, 1),
+                                "predicted_tpot_ms": round(setting.estimate.tpot_ms, 2),
+                                "meets": (pt["ttft_p95_ms"] <= req.ttft_ms and pt["tpot_p95_ms"] <= req.tpot_ms)})
+    usable = [c for c in calibrations if c.get("efficiency")]
+    chosen = next((c for c in usable if c["setting"] == tests[0].key), usable[0] if usable else None)
+    out |= {"levels": levels, "calibrations": calibrations, "calibration": chosen}
+    if chosen:
+        out |= {"measured": True, "tier": Tier.T1_PROFILED.value}
+    elif calibrations:
+        out["refused"] = True
+        out["reason"] = ("measured, and no load level kept up within both latency targets: the locked GPU can't "
+                         "meet the requirements at these settings")
+        out["fixes"] = ["relax the latency targets", "allow fp8 precision", "go back to Stage 4 for a bigger GPU"]
+    return out
+
+
 # --- reading the lock ---------------------------------------------------------------------
 
 def _locked(session: Session, store: ObjectStore, project: Project) -> tuple[dict, dict, dict, dict, datetime]:
@@ -568,29 +672,13 @@ def plan_for(session: Session, store: ObjectStore, project: Project, config: dic
         plan["suggested_config"], plan["suggestion_refusal"] = suggest(
             decision, group.get("traffic") or {}, assumptions, c.offers(offers), c)
     plan["constraints"] = evaluate_plan(plan, c, set_by)
+    if plan["path"] == "hardware" and not config:
+        plan["measurement"] = measurement_block(session, store, project, run)
+        m = plan["measurement"]
+        if m.get("measured"):
+            plan |= {"status": "measured", "measured": True, "tier": m["tier"], "mode": "measured",
+                     "measurement_source": ", ".join(f["name"] for f in m["uploads"]["files"])}
     return roi.clean(plan)
-
-
-def measure_locked(session: Session, store: ObjectStore, project: Project,
-                   config: dict | None = None) -> dict[str, Any]:
-    """Rent the locked (or person-configured) model's exact GPU, replay its traffic, and record what actually
-    happened -- Stage 5's one real-hardware touch (orbis.platform.measurement). Cached: the same (model, GPU, TP,
-    precision) is never measured twice. Raises the same way `plan_for` does when there's nothing to measure (a
-    managed endpoint has no GPU; an unpriced/invalid config is rejected before anything is \"rented\")."""
-    plan = plan_for(session, store, project, config)
-    if plan["path"] != "hardware" or not plan["hardware"]:
-        raise ValueError("there is no GPU to measure: the locked option is a managed endpoint")
-    pool = plan["hardware"][0]  # the first pool: measuring every pool in a multi-pool plan is future work
-    traffic = plan["traffic"]
-    size_in, size_out = traffic.get("input_tokens") or {}, traffic.get("output_tokens") or {}
-    mean_in, mean_out = size_in.get("mean") or size_in.get("p50"), size_out.get("mean") or size_out.get("p50")
-    if not (mean_in and mean_out):
-        raise ValueError("the workload's request sizes are needed to measure a configuration")
-    profile = measurement.measure(store, _config["gpu_rental_provider"], model_id=plan["selected"]["model"],
-                                  gpu=pool["gpu"], tensor_parallel=pool["gpus_per_replica"] or 1,
-                                  precision=pool["precision"], mean_in=mean_in, mean_out=mean_out,
-                                  budget_usd_cap=_config["gpu_rental_budget_usd"], now=datetime.now(UTC))
-    return {"plan": plan, "measured_profile": profile.to_dict()}
 
 
 # --- the stage ----------------------------------------------------------------------------
@@ -605,66 +693,10 @@ def _prepare(session: Session, project: Project, commit_sha: str | None,
         clean_config(params.get("config"))
     except ValueError as e:
         raise stages.StageNotReady(str(e)) from None
-    mode = params.get("mode") or "plan"
-    if mode not in ("plan", "replay"):
-        raise stages.StageNotReady(f"mode must be one of plan, replay (got {mode!r}); run isn't built yet")
-    if mode != "plan":  # the preconditions in 5.2 of the Stage 5/6 brief -- plan mode is a preview, exempt
-        decision, group, _assumptions, record, _now = _locked(session, _config["store"], project)
-        if not (record.get("requirements") or {}):
-            raise stages.StageNotReady("this lock has no requirements recorded (3.1): re-lock to confirm them "
-                                       "before registering")
-        if decision.get("kind") == "managed_endpoint":
-            raise stages.StageNotReady("a managed endpoint has nothing to measure on hardware: use plan mode")
-        unsampled = [r for r in group.get("routes", []) if r.get("has_volume") and not r.get("sample_key")]
-        if unsampled:
-            names = ", ".join(f"{r['provider']}/{r['model']}" for r in unsampled)
-            raise stages.StageNotReady(f"add at least 7 days of gateway logs or traces for {names}: measuring a "
-                                       "guessed workload measures the guess (3.5)")
-        if mode == "replay" and not params.get("replay_fixture"):
-            raise stages.StageNotReady("replay mode needs params.replay_fixture: a recorded measurement file")
-    return commit_sha, panel.pin(session, project, list(run.snapshot_ids))
-
-
-REPLAY_FIXTURES_DIR = (Path(__file__).resolve().parents[2] / "tests" / "fixtures" / "registration").resolve()
-
-
-def _load_replay_fixture(name: str) -> dict[str, Any]:
-    """A recorded measurement (5.6: replay mode), read as if it just came from hardware. Restricted to
-    tests/fixtures/registration/ -- a path outside it (or that escapes via ..) is refused, not read."""
-    path = (REPLAY_FIXTURES_DIR / name).resolve()
-    if REPLAY_FIXTURES_DIR not in path.parents or not path.is_file():
-        raise ValueError(f"no replay fixture named {name!r} under tests/fixtures/registration/")
-    return json.loads(path.read_text())
-
-
-def _apply_measurement(plan: dict[str, Any], fixture: dict[str, Any], requirements: dict, *, mode: str,
-                       source: str) -> dict[str, Any]:
-    """Overlays a measurement's per-load-level results onto `plan`'s benchmark load points, next to each one's T0
-    prediction (5.4), and marks the plan measured at tier T1_profiled. Each level is checked pass/fail against the
-    lock's requirements (5.3/5.4), never just reported bare."""
-    ttft_req, tpot_req = requirements.get("ttft_ms"), requirements.get("tpot_ms")
-    by_label = {m["label"]: m for m in fixture.get("load_points", [])}
-    hw_by_gpu = {h["gpu"]: h for h in plan.get("hardware", [])}
-    for pool in plan.get("benchmark", {}).get("pools", []):
-        serving = hw_by_gpu.get(pool["gpu"], {}).get("serving", {})
-        for point in pool.get("load_points", []):
-            m = by_label.get(point["label"])
-            if m is None:
-                continue
-            point["predicted"] = {"ttft_ms": serving.get("ttft_ms"), "tpot_ms": serving.get("tpot_ms")}
-            point["measured"] = {"ttft_ms": m.get("ttft_ms"), "tpot_ms": m.get("tpot_ms"), "e2e_ms": m.get("e2e_ms"),
-                                 "requests_per_s": m.get("requests_per_s"),
-                                 "output_tokens_per_s": m.get("output_tokens_per_s"),
-                                 "error_rate": m.get("error_rate"), "batch_reached": m.get("batch_reached")}
-            p95_ttft = (m.get("ttft_ms") or {}).get("p95")
-            p95_tpot = (m.get("tpot_ms") or {}).get("p95")
-            point["meets_requirements"] = None if p95_ttft is None or p95_tpot is None else bool(
-                (ttft_req is None or p95_ttft <= ttft_req) and (tpot_req is None or p95_tpot <= tpot_req))
-    plan |= {"status": "measured", "measured": True, "tier": Tier.T1_PROFILED.value, "mode": mode,
-            "engine": fixture.get("engine"), "engine_version": fixture.get("engine_version"),
-            "backend": fixture.get("backend"), "instance": fixture.get("instance"),
-            "measurement_source": source}
-    return plan
+    pinned = panel.pin(session, project, list(run.snapshot_ids))
+    have = set(pinned)
+    return commit_sha, pinned + [i for i in evidence.pin(session, project.id, [EvidenceKind.REGISTRATION_RESULTS])
+                                 if i not in have]
 
 
 @stages.executor(Stage.REGISTERED)
@@ -672,32 +704,31 @@ def _register(ctx: stages.StageContext) -> stages.StageResult:
     store = _config["store"] if ctx.store is None else ctx.store
     now = datetime.now(UTC)
     params = ctx.run.params or {}
-    mode = params.get("mode") or "plan"
     plan = plan_for(ctx.session, store, ctx.project, params.get("config"), run=ctx.run)
-    if mode == "replay":
-        fixture_name = params["replay_fixture"]
-        fixture = _load_replay_fixture(fixture_name)
-        _, _group, _assumptions, record, _now = _locked(ctx.session, store, ctx.project)
-        plan = _apply_measurement(plan, fixture, record.get("requirements") or {}, mode="replay",
-                                  source=f"replay fixture: tests/fixtures/registration/{fixture_name}")
     key = run_key(ctx.project.id, ctx.run.id, REGISTRATION)
     store.put(key, roi.dump(plan))
     sel = plan["selected"]
-    if mode == "replay":
-        ctx.job.event(f"registration measured (replay fixture) for {sel['model']} on {sel['provider']}")
-    else:
-        ctx.job.event(f"registration planned for {sel['model']} on {sel['provider']} ({sel['acquisition']}); "
-                      "no hardware was run")
-    method, tier = (Method.MEASURED, Tier.T1_PROFILED) if mode == "replay" else (Method.ESTIMATED, Tier.T0_PRIOR)
+    ctx.job.event(f"registration planned for {sel['model']} on {sel['provider']} ({sel['acquisition']})"
+                  + ("; measured by the uploaded results" if plan.get("measured") else "; nothing measured yet"))
     headline = {"max_gpus": Value(plan["max_gpus"], "GPUs", "orbis.platform.registration: the locked decision", now,
                                   Method.ESTIMATED, Tier.T0_PRIOR)}
     quote = plan["benchmark"].get("quote_usd")
     if quote is not None:
         headline["registration_quote_usd"] = Value(quote, "USD", "orbis.platform.registration: load points x price",
                                                    now, Method.ESTIMATED, Tier.T0_PRIOR)
-    if mode == "replay":
-        headline["registration_measured"] = Value(1.0, "bool", "orbis.platform.registration: replay fixture", now,
-                                                   method, tier)
+    m = plan.get("measurement") or {}
+    value = m.get("value_of_measuring") or {}
+    if value.get("saving_usd_per_month") is not None and not m.get("measured"):
+        headline["value_of_measuring_usd_per_month"] = Value(
+            value["saving_usd_per_month"], "USD/month", "orbis.economics.deploy.value_of_measuring", now,
+            Method.ESTIMATED, Tier.T0_PRIOR)
+    cal = m.get("calibration") or {}
+    if cal.get("capacity_rps"):
+        headline["measured_capacity_rps_per_replica"] = Value(
+            cal["capacity_rps"], "requests/s", "customer benchmark (registration_results)", now, Method.MEASURED,
+            Tier.T1_PROFILED)
+        ctx.job.event(f"measured: {cal['capacity_rps']} requests/s per replica within the requirements "
+                      f"({cal['efficiency']}x the estimate)")
     return stages.StageResult(artifacts=[key], headline=headline)
 
 
@@ -722,17 +753,5 @@ def register_routes(app: FastAPI, *, DB, CurrentUser, own_project, store: Object
         project = own_project(session, user, project_id)
         try:
             return {"run_id": None, "plan": plan_for(session, store, project, body.get("config") or body)}
-        except (stages.StageNotReady, ValueError) as e:
-            raise HTTPException(422, str(e)) from None
-
-    @app.post("/api/projects/{project_id}/registration/measure")
-    def measure_registration(project_id: uuid.UUID, body: dict, user: CurrentUser, session: DB):
-        """Stage 5's one real-hardware touch: rent the locked (or given) config's exact GPU, replay its traffic,
-        record what actually happened. Cached by (model, GPU, TP, precision) -- never measured twice. With no
-        real provider configured (ORBIS_GPU_RENTAL_PROVIDER=stub, the only one that exists today), this spends no
-        money and answers from the same roofline formula the plan above already uses, tagged `stub: true`."""
-        project = own_project(session, user, project_id)
-        try:
-            return measure_locked(session, store, project, (body or {}).get("config"))
         except (stages.StageNotReady, ValueError) as e:
             raise HTTPException(422, str(e)) from None

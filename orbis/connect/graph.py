@@ -1,7 +1,7 @@
 """
 Graph building: assemble resolved entities and relationships into a graph.
 
-Uses a networkx MultiDiGraph, like `orbis/twin/graph.py`: nodes are keyed by
+Uses a networkx MultiDiGraph: nodes are keyed by
 canonical entity ID, edges by relationship ID (so the same edge from two
 sources stays two parallel edges). Validation runs first, because networkx
 would otherwise silently collapse duplicate node IDs and invent nodes for

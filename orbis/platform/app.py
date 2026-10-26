@@ -1,14 +1,17 @@
 """
 The Orbis web app, one server and one page:
 
-  /           the identity graph explorer, rendered from the orbis-connect output
-              in ORBIS_GRAPH_DIR. Inference leads it: the model calls Discovery
-              found are overlaid on the graph (orbis/platform/inference.py). Its
-              Phases view (/#view=phases) is where the phases after discovery run.
+  /           the System Graph explorer: the graph the project's current
+              Discovered run built from its repositories
+              (orbis/platform/system_graph.py). Inference leads it: the model
+              calls Discovery found are overlaid on the graph
+              (orbis/platform/inference.py). Its Repositories view connects the
+              project's repositories and runs Discovery; its Phases view runs the
+              phases after it.
   /api        the JSON API (every route needs a user, and sees only their org)
   /auth       sign-in (the stub), unless ORBIS_AUTH=local
 
-orbis-serve (orbis/serve.py) runs discovery locally, then this app on
+orbis-serve (orbis/serve.py) migrates the database and runs this app on
 127.0.0.1:8008 with ORBIS_AUTH=local. Run on its own:
 
   alembic upgrade head
@@ -23,12 +26,10 @@ rebinding, and it refuses a write whose Origin is another site.
 """
 # No `from __future__ import annotations` here: FastAPI resolves the dependency
 # aliases defined inside create_app() (DB, CurrentUser) from live annotations.
-import json
 import logging
 import uuid
 from collections.abc import Iterator
 from contextlib import asynccontextmanager
-from pathlib import Path
 from typing import Annotated, Any
 
 from fastapi import Depends, FastAPI, HTTPException, Request, Response
@@ -43,6 +44,7 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from orbis.connect import explorer
+from orbis.detect.model import Layer
 from orbis.platform import (
     auth,
     canary,
@@ -60,7 +62,9 @@ from orbis.platform import (
     runtime,
     shortlist,
     simulation,
+    sources,
     stages,
+    system_graph,
 )
 from orbis.platform.audit import user_actor
 from orbis.platform.db import make_engine, session_factory
@@ -92,19 +96,6 @@ def _hostname(host_header: str) -> str:
     if host_header.startswith("["):
         return host_header.split("]", 1)[0] + "]"
     return host_header.rsplit(":", 1)[0]
-
-
-def read_graph(graph_dir: str | None) -> tuple[dict, list, list] | None:
-    """(summary, entities, relationships) from an orbis-connect output directory, if it holds a graph."""
-    if not graph_dir:
-        return None
-    out = Path(graph_dir)
-    try:
-        return (json.loads((out / "reports" / "summary.json").read_text()),
-                json.loads((out / "graph" / "entities.json").read_text()),
-                json.loads((out / "graph" / "relationships.json").read_text()))
-    except FileNotFoundError:
-        return None
 
 
 # The stages after the code scan, each a module with configure(settings) and register_routes(app, ...); importing
@@ -197,6 +188,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     store = object_store(settings.object_store)
     keys = credentials.KeyRing(settings.credential_keys)
     discovery.configure(settings)
+    sources.configure(settings)
     for phase in PHASE_MODULES:
         phase.configure(settings)
 
@@ -249,13 +241,15 @@ def create_app(settings: Settings | None = None) -> FastAPI:
 
     CurrentUser = Annotated[User, Depends(current_user)]
 
-    def page_project(session: Session, user: User) -> Project | None:
-        """The project the page is about: the one this server is for (orbis-serve), else the user's newest."""
+    def page_project(session: Session, user: User, wanted: str | None = None) -> Project | None:
+        """The project the page is about: the one asked for (?project=<id>), else the user's newest."""
         query = select(Project).where(Project.org_id == user.org_id).order_by(Project.updated_at.desc())
-        if settings.project:
-            named = session.scalars(query.where(Project.name == settings.project)).first()
-            if named:
-                return named
+        try:
+            named = session.get(Project, uuid.UUID(wanted)) if wanted else None
+        except ValueError:
+            named = None
+        if named is not None and named.org_id == user.org_id:
+            return named
         return session.scalars(query).first()
 
     def own_project(session: Session, user: User, project_id: uuid.UUID) -> Project:
@@ -385,7 +379,30 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         session.commit()
         return Response(status_code=204)
 
+    sources.register_routes(app, DB=DB, CurrentUser=CurrentUser, own_project=own_project)
     discovery.register_routes(app, DB=DB, CurrentUser=CurrentUser, own_project=own_project, store=store)
+
+    def graph_payload(session: Session, project: Project | None) -> dict[str, Any]:
+        """The project's System Graph, with its model calls overlaid; an empty graph before Discovery maps one."""
+        run, graph = system_graph.graph_of(session, store, project) if project else (None, None)
+        if graph is None:
+            return dict(EMPTY_GRAPH)
+        summary, entities, relationships = graph["summary"], graph["entities"], graph["relationships"]
+        payload = explorer.explorer_payload(summary, entities, relationships)
+        detections, seen_at = inference.call_sites(session, project)
+        configured, _ = inference.call_sites(session, project, Layer.CONFIG)
+        extra = inference.overlay(entities, relationships, detections, seen_at,
+                                  runtime=runtime.runtime_document(session, store, project), configured=configured)
+        payload["entities"] = [*entities, *extra["entities"]]
+        payload["relationships"] = [*relationships, *extra["relationships"]]
+        payload["inference"] = extra["inference"]
+        payload["run"] = {"id": str(run.id), "commit_sha": run.commit_sha, "snapshot_ids": run.snapshot_ids,
+                          "finished_at": _iso(run.finished_at)}
+        return payload
+
+    @app.get("/api/projects/{project_id}/graph")
+    def get_graph(project_id: uuid.UUID, user: CurrentUser, session: DB):
+        return graph_payload(session, own_project(session, user, project_id))
     for phase in (evidence, constraints, *PHASE_MODULES):
         phase.register_routes(app, DB=DB, CurrentUser=CurrentUser, own_project=own_project, store=store,
                               settings=settings)
@@ -400,19 +417,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             if settings.auth == "stub":
                 return RedirectResponse(f"/auth/login/{next(iter(auth.PROVIDERS))}", status_code=303)
             return PlainTextResponse("Sign-in is turned off (ORBIS_AUTH=off)", 401)
-        project = page_project(session, user)
-        graph = read_graph(settings.graph_dir)
-        payload = dict(EMPTY_GRAPH)
-        if graph:
-            summary, entities, relationships = graph
-            payload = explorer.explorer_payload(summary, entities, relationships)
-            if project:
-                detections, seen_at = inference.call_sites(session, project)
-                extra = inference.overlay(entities, relationships, detections, seen_at,
-                                          runtime=runtime.runtime_document(session, store, project))
-                payload["entities"] = [*entities, *extra["entities"]]
-                payload["relationships"] = [*relationships, *extra["relationships"]]
-                payload["inference"] = extra["inference"]
+        project = page_project(session, user, request.query_params.get("project"))
+        payload = graph_payload(session, project)
         payload["app"] = {"phases": True, "project": project_json(project) if project else None}
         return HTMLResponse(explorer.render_explorer(payload, served=True), headers=PAGE_HEADERS)
 

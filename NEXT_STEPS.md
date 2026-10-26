@@ -2,7 +2,7 @@
 
 This is the handoff document. Read it top to bottom once. It covers:
 
-- what runs today (Stages 1–4)
+- what runs today (every stage, from repository Discovery to Drift watch)
 - how to run it
 - what each stage does and why it was built that way
 - what is known to be weak
@@ -12,6 +12,39 @@ This is the handoff document. Read it top to bottom once. It covers:
 `orbis/platform/README.md` is the operator's guide to the platform (configuration, deploy, API).
 
 ---
+
+## 0b. Update: Discovery reads the customer's repositories (2026-10-26)
+
+Orbis no longer depends on local checkouts, zipped sources, a per-demo start script or synthetic data. The flow is the
+product's own: create a project, connect its repositories read-only, run Discovery, read the System Graph.
+
+- **Repository sources** (`orbis/platform/sources.py`, migration 0009): several per project, each the Orbis GitHub App
+  (read-only enforced), an access token for any HTTPS git host (sealed; refused where the host says it can write,
+  otherwise marked unverified), or nothing for a public repository. Only `git ls-remote` and `git fetch` ever reach a
+  remote. Zip upload is gone.
+- **The Discovered run** pins `repo:<source>@<commit>` per repository, fetches each into a directory named after it,
+  scans them all (each repository its own service boundary: every finding's path starts with it), and builds the
+  **System Graph** from the same files (`orbis/platform/system_graph.py`): the repository connector
+  (`orbis/connect/connectors/repository.py`, which replaces the twin: repositories, components, compose and Kubernetes
+  workloads, declared edges with file:line) plus a Terraform connector per root module found
+  (`terraform.find_roots`). The graph is the run's `graph.json`; the page and `GET /api/projects/<id>/graph` read it.
+- **Evidence only.** Removed: Helm/Kubernetes settings hung on "the graph's one EKS cluster", services that "run" a code
+  module because their names resemble each other, `depends_on` from a substring of an env value, and call sites falling
+  back to an arbitrary repository. Each holder is now the entity whose file and line hold the finding.
+- **`orbis-serve`** migrates and serves; it no longer takes `--config`, `--repo` or `--evidence`. `ORBIS_GRAPH_DIR`,
+  `ORBIS_GRAPH_VIEW`, `ORBIS_GRAPH_HIDE_ROOTS` and `ORBIS_PROJECT` are gone (the page takes `?project=<id>`).
+- **Removed as obsolete:** `demo/` (start.sh, the Aetherion and other synthetic data, sample repos; the one sample
+  the tests use moved to `tests/fixtures/repositories`), the first prototype (`orbis/sim`, `orbis/decision`,
+  `orbis/orchestrator`, `orbis/fingerprint/fit.py`, `orbis/twin`), the stub GPU-rental measurement and its
+  `/registration/measure` route, Registered's `replay` mode (it read `tests/fixtures` from product code),
+  `requirements.txt` (pyproject is the one list), and unused dependencies (optuna, simpy, dockerfile-parse). The
+  archetype priors moved to `orbis/traffic/priors.py`.
+- **UI:** a Repositories panel heads Discovery (connect, disconnect, read-only status), projects can be created and
+  switched, Discovery runs from the page and the page reloads onto the new graph. Canary and Drift watch are shown.
+  The narrated `#present` deck, the easter eggs, the "money leaking" ticker and the env-selected graph layouts are gone
+  (Terraform infrastructure gets its view automatically). `explorer.js` is now `ui/js/*.js`, concatenated in order.
+- **Known gaps:** Helm templates aren't rendered, so Helm-only workloads aren't in the graph; the detectors don't
+  recognize calls made through an internal gateway client; OAuth is still a stub (run with `ORBIS_AUTH=local`).
 
 ## 0a. Update: Stages 5-8 are built
 
@@ -86,24 +119,18 @@ Stages 1–4 run end to end on live prices. A final review covered all four stag
 
 ```bash
 python3.12 -m venv .venv && .venv/bin/pip install -e '.[dev]' semgrep
-PATH=$PWD/.venv/bin:$PATH python -m pytest -q   # the full suite; without semgrep on PATH, 15 tests skip
+PATH=$PWD/.venv/bin:$PATH python -m pytest -q   # the full suite; without semgrep on PATH, some tests skip
 .venv/bin/ruff check orbis tests
+export ORBIS_CREDENTIAL_KEYS="$(python -c "import base64, os; print(base64.urlsafe_b64encode(os.urandom(32)).decode())")"
+./orbis-serve                                   # http://127.0.0.1:8008
 ```
 
-Two demos run Stages 1–4 end to end on fixture repos, with live prices:
-
-```bash
-demo/platform/start.sh chatbot   # http://127.0.0.1:8008  a chat app: egress logs, a cost allocation, a usage export
-demo/platform/start.sh agent     # http://127.0.0.1:8009  an agent with tools, structured extraction, embeddings
-```
-
-- **First run:** loads prices from the network, uploads a 30-day usage export, and runs Profiled → ROI-assessed → Shortlisted → Locked.
-- **Later runs:** just restart the server.
-- **State:** lives in `orbis-data/demo-<name>/`, which git ignores. Delete that folder to start over.
-- **Views:** the UI is at `/`, with three views: Graph, List and Phases. Add `#view=phases` to the URL to open Phases directly.
+- **In the page:** create a project, connect its repositories (Phases → Discovery → Repositories), run Discovery. Then
+  upload traffic evidence (usage exports, gateway logs) and run the phases after it.
+- **Prices:** `python -m orbis.platform.pricing refresh` loads them from the network (the Breakeven gate needs them).
+- **State:** lives in `orbis-data/`, which git ignores. Keep `ORBIS_CREDENTIAL_KEYS`: stored tokens open only with it.
+- **Views:** Graph, List and Phases. Add `#view=phases` to the URL to open Phases directly.
 - **Quality check:** the opt-in check needs an OpenRouter key. Paste it in the Shortlisted phase: it is stored encrypted, never logged. The check also needs `eval_samples` evidence, which is the customer's own sample prompts as JSONL.
-
-`demo/run_demo.py` is the **pre-platform prototype** (see §2). It still runs, but it is not the product.
 
 ---
 
@@ -117,10 +144,8 @@ demo/platform/start.sh agent     # http://127.0.0.1:8009  an agent with tools, s
 | `orbis/traffic/` | Stage 2: gateway, usage-export, OTel GenAI and admin-API parsers; arrival fits; fingerprints | **Live** |
 | `orbis/catalog/` | Prices (sources, seeds, reconciliation), GPUs, open models, benchmarks, LMArena prior, provider data terms | **Live** |
 | `orbis/economics/` | Stages 3–4 math: throughput roofline, workload, TCO bills, Monte Carlo, breakeven, ILP allocation, shortlist, usage rules | **Live** |
-| `orbis/connect/` | Read-only infra graph (AWS, Terraform, GitHub, twin) and the explorer UI (`connect/ui/`) | **Live** |
-| `orbis/twin/` | Repo → twin graph (tree-sitter, IaC). Used by `connect` and `detect` | **Live (shared)** |
-| `orbis/fingerprint/archetypes.py` | Published workload priors (Azure/Splitwise, BurstGPT) that fill T0 gaps in Stage 2 | **Live (shared)** |
-| `orbis/sim/`, `orbis/decision/`, `orbis/orchestrator/`, `orbis/fingerprint/fit.py` | The first prototype. Its pieces: a roofline sim stand-in, an Optuna search, conformal intervals with an envelope refusal, a static HTML report. Only `demo/run_demo.py` and `tests/test_orbis.py` use them | **Prototype**: mine for Stages 6–8 (the conformal code, the refusal check), then delete |
+| `orbis/connect/` | The System Graph library (repository, Terraform, AWS, GitHub connectors; identity and relationship resolution), the `orbis-connect` command, and the web UI (`connect/ui/`) | **Live** |
+| `orbis/traffic/priors.py` | Published workload priors (Azure/Splitwise, BurstGPT, TraceLab) that fill T0 gaps in Stage 2 | **Live** |
 
 Every stage module in `orbis/platform/` follows the same shape:
 
@@ -325,7 +350,6 @@ These are the options: what to switch *to*, and committing to one.
 - **Hybrid utilization display.** On hybrid (base + burst) options, the base pool's reported utilization and idle dollars use the average-load share. A trough-sized base actually runs near 100%. The total cost is unaffected.
 - **Usage detection is conservative.** An agent loop that calls a helper holding the model call is read as tool calling, not an agent. Languages without a parser get no loop detection.
 - **A route's tier is its weakest property.** A route measured only by a daily usage export stays T0, because its arrival shape is a prior.
-- **The pre-platform prototype** (`demo/run_demo.py`, `orbis/sim`, `orbis/decision`, `orbis/orchestrator`) still ships beside the platform. It is not wired into it.
 
 
 ---

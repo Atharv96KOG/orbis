@@ -18,8 +18,6 @@ The rules (IMPLEMENTATION_PLAN.md, cross-cutting principles 1 and 2):
      generated number. An extracted one names the document it came from as
      its source. (Cross-checking it against an independent source is the
      pricing reconciliation of milestone M3.)
-
-The tiers are the ones orbis.decision.confidence assigns.
 """
 from __future__ import annotations
 

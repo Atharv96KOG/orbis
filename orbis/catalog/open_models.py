@@ -208,11 +208,10 @@ def candidates_for(frontier_model: str | None, *, min_context: int = 0) -> tuple
             rated.append((m, prof["parity"], 1.0 if prof["parity"] else 0.0))
         elif pref.get("available"):
             rated.append((m, pref["win_rate"] >= PARITY, pref["win_rate"]))
-    diagnostic = [m for m in fits if (m.vidur_profile or m.llmservingsim_profile) and m.id not in {r[0].id for r in rated}]
     if cls in ("embedding", "other") or not rated:
         ids = CANDIDATES.get(cls, [])
         base = [MODELS[i] for i in ids if MODELS[i].context >= min_context]
-        return cls, base + [m for m in diagnostic if m.id not in {b.id for b in base}], why
+        return cls, base, why
     parity = sorted(((m, score) for m, ok, score in rated if ok), key=lambda pair: (pair[0].params_active_b, -pair[1]))
     below = sorted(((m, score) for m, ok, score in rated if not ok), key=lambda pair: -pair[1])
     picks = parity[:MAX_CANDIDATES]
@@ -225,9 +224,7 @@ def candidates_for(frontier_model: str | None, *, min_context: int = 0) -> tuple
     else:
         why = (f"no open model reaches parity with {name} on public benchmarks; these are the closest, so every "
                "option here trades some quality for cost")
-    chosen = [m for m, _ in picks]
-    chosen += [m for m in diagnostic if m.id not in {c.id for c in chosen}]
-    return cls, chosen, why
+    return cls, [m for m, _ in picks], why
 
 
 def open_model_for(name: str) -> OpenModel | None:

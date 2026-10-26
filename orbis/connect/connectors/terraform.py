@@ -1,8 +1,7 @@
 """
 Read-only Terraform connector.
 
-Parses `.tf` files with tree-sitter's HCL grammar (the same tree-sitter stack
-`orbis/twin/ts_extract.py` uses) and Terraform state -- by default the local
+Parses `.tf` files with tree-sitter's HCL grammar and Terraform state -- by default the local
 `terraform.tfstate`, or a configured path or `s3://bucket/key`. It only reads:
 it never runs the terraform binary (so never plan, apply or destroy), and an
 S3 state object is read through the AWS connector's read-only client.
@@ -20,7 +19,7 @@ The root module is an observation too (external_id "root", kind
 "root_module", named after its directory), and every block is CONTAINED by
 the module it is written in: root CONTAINS module.eks CONTAINS
 module.eks.aws_eks_cluster.this. With `repository_url`, a repository
-observation carrying it as provider_id -- the identity the GitHub and twin
+observation carrying it as provider_id -- the identity the GitHub and repository
 connectors give that repo -- CONTAINS the root.
 
 From state, only `arn` and `id` (as `provider_id`) are copied -- never the
@@ -121,7 +120,7 @@ class _StateInstance:
 class TerraformConnector(Connector):
     def __init__(self, root: str | Path, source: str = "terraform", state: str | Path | None = None,
                  state_region: str | None = None, session=None, state_profile: str | None = None,
-                 repository_url: str | None = None):
+                 repository_url: str | None = None, boundary: str | Path | None = None):
         # Use a distinct `source` per Terraform root: two roots can both
         # declare aws_vpc.main, and a shared source would merge them.
         self.root = Path(root)
@@ -131,11 +130,14 @@ class TerraformConnector(Connector):
         self.session = session  # boto3 session for S3 state; if None, state_profile or the default chain
         self.state_profile = state_profile
         self.repository_url = repository_url
+        # local modules are followed only inside this directory (a fetched workspace), if given
+        self.boundary = Path(boundary).resolve() if boundary else None
 
     def collect(self) -> list[Observation]:
         self._warnings: list[str] = []
         observed_at = datetime.now(UTC)
-        blocks = _parse_module(self.root, self.root, "", (), _module_manifest(self.root), self._warnings)
+        blocks = _parse_module(self.root, self.root, "", (), _module_manifest(self.root), self._warnings,
+                               self.boundary)
         known = {b.address for b in blocks}
         modules = {b.address for b in blocks if b.kind == "module"}
 
@@ -207,7 +209,8 @@ class TerraformConnector(Connector):
         repository = Observation(
             source=self.source, source_type="iac", observed_at=observed_at, external_id=REPOSITORY,
             entity_type=EntityType.SOURCE,
-            attributes={"kind": "repository", "name": self.repository_url.rstrip("/").rsplit("/", 1)[-1],
+            attributes={"kind": "repository",
+                        "name": self.repository_url.rstrip("/").rsplit("/", 1)[-1].removesuffix(".git"),
                         "provider_id": self.repository_url, "url": self.repository_url},
             relationships=[{"relationship_type": RelationshipType.CONTAINS, "target": ROOT,
                             "relationship_class": RelationshipClass.STRUCTURAL,
@@ -234,6 +237,23 @@ class TerraformConnector(Connector):
             relationships=relationships,
             provenance=provenance,
         )
+
+
+_LOCAL_SOURCE = re.compile(r'(?m)^\s*source\s*=\s*"(\.\.?/[^"]*)"')
+
+
+def find_roots(directory: str | Path) -> list[Path]:
+    """The Terraform root modules under `directory`: every directory of .tf files that no other one uses as a
+    local module (`source = "./..."`). Vendored and generated directories (.terraform, ...) are skipped."""
+    from orbis.detect.files import list_files
+
+    files = list_files(Path(directory))
+    tf_dirs = {(files.root / p).parent for p in files.suffixed(".tf")}
+    used = set()
+    for rel in files.suffixed(".tf"):
+        for source in _LOCAL_SOURCE.findall(files.text(rel)):
+            used.add(((files.root / rel).parent / source).resolve())
+    return sorted(tf_dirs - used)
 
 
 class TerraformRoots(Connector):
@@ -323,7 +343,7 @@ def _module_key(address: str) -> str:
 
 
 def _parse_module(root: Path, directory: Path, module_path: str, seen: tuple[Path, ...],
-                  manifest: dict[str, Path], warnings: list[str]) -> list[_Block]:
+                  manifest: dict[str, Path], warnings: list[str], boundary: Path | None = None) -> list[_Block]:
     directory = directory.resolve()
     seen = (*seen, directory)
     blocks: list[_Block] = []
@@ -367,8 +387,10 @@ def _parse_module(root: Path, directory: Path, module_path: str, seen: tuple[Pat
                     child_dir = (directory / source).resolve()
                 else:  # registry/git source: only readable if `terraform init` downloaded it
                     child_dir = manifest.get(_module_key(address))
-                if child_dir is not None and child_dir.is_dir() and child_dir.resolve() not in seen:
-                    blocks += _parse_module(root, child_dir, address, seen, manifest, warnings)
+                if child_dir is not None and boundary and not child_dir.resolve().is_relative_to(boundary):
+                    warnings.append(f"{rel}:{line}: module.{name}'s source is outside the repository; not read")
+                elif child_dir is not None and child_dir.is_dir() and child_dir.resolve() not in seen:
+                    blocks += _parse_module(root, child_dir, address, seen, manifest, warnings, boundary)
 
     return blocks
 

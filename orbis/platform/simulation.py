@@ -620,6 +620,109 @@ def _compare_inputs(session: Session, store: ObjectStore, project: Project) -> t
     return decision, group, assumptions, offers
 
 
+# --- the deployment: Stage 6's answer ---------------------------------------------------------
+
+def _range_pct(c: dict | None) -> float | None:
+    if not c or not c.get("p50") or c.get("p10") is None or c.get("p90") is None:
+        return None
+    return round((c["p90"] - c["p10"]) / 2 / c["p50"] * 100, 1)
+
+
+def deployment(session: Session, store: ObjectStore, project: Project, run=None) -> dict[str, Any]:
+    """Stage 6's answer: how to run the locked model on the locked GPU, sized for the required peak -- replicas,
+    GPUs per replica, precision, batch limit, the launch settings in the forms people deploy with, what it costs and
+    saves, and how sure that is. Calibrated on Stage 5's measurement when there is one."""
+    from orbis.economics import deploy, launch
+    from orbis.platform import sizing
+    now = datetime.now(UTC)
+    base = {"generated_at": now.isoformat(), "mode": "deploy"}
+    try:
+        inp = sizing.inputs(session, store, project, run=run)
+    except sizing.NotSizable as e:
+        return base | {"available": False, "reason": str(e)}
+    reg_run = stages.current_run(session, project.id, Stage.REGISTERED)
+    reg = roi.artifact(store, reg_run, registration.REGISTRATION) if reg_run else None
+    measurement = (reg or {}).get("measurement") or {}
+    calibration = measurement.get("calibration") if measurement.get("measured") else None
+    d = inp.decision
+    base |= {"candidate_id": d.get("id"), "model": d.get("model"), "hf_id": inp.model.hf_id,
+             "provider": d.get("provider"), "acquisition": d.get("acquisition"), "workload": inp.group.get("workload"),
+             "gpu": inp.offer.gpu, "instance_type": inp.offer.instance_type,
+             "gpus_per_instance": inp.offer.gpus_per_instance, "notes": inp.notes,
+             "requirement_sources": inp.requirement_sources}
+    dp = deploy.plan(inp.model, inp.offer, inp.workload, inp.assumptions, inp.requirements, sigma=inp.sigma,
+                     calibration=calibration)
+    tier = Tier.T1_PROFILED if calibration else Tier.T0_PRIOR
+    if dp["refused"]:
+        return base | {"available": True, "refused": True, "tier": tier.value,
+                       "refusal": {"status": "REFUSED", "reason": dp["reason"], "binding": dp["binding"],
+                                   "fixes": dp["fixes"]},
+                       "requirements": dp["requirements"], "ruled_out": dp["ruled_out"]}
+    best = dp["best"]
+    flags = sizing.flags_for(inp, best)
+    launch_cfg = launch.commands(inp.model, flags, gpu=inp.offer.gpu, tp=best.setting.tp,
+                                 replicas=best.safe_replicas, instance_type=inp.offer.instance_type,
+                                 gpus_per_instance=inp.offer.gpus_per_instance,
+                                 autoscale_min=best.autoscale_min if best.autoscale else None,
+                                 provider=inp.offer.provider)
+    today = dp["scenarios"][0]["cost_usd_per_month"]
+    baseline = inp.record.get("baseline") or next(
+        (c for c in inp.group.get("candidates", []) if c.get("kind") == "frontier_api"), None)
+    api = ((baseline or {}).get("cost_usd_per_month") or {}).get("total", {}).get("p50")
+    stage4 = (d.get("cost_usd_per_month") or {}).get("total") or {}
+    roi_block = {"api_today_usd_per_month": api, "deployment_usd_per_month": today,
+                 "saving_usd_per_month": None if api is None else {
+                     "typical": round(api - today["p50"], 2), "safe": round(api - today["p90"], 2)},
+                 "saving_usd_per_year_safe": None if api is None else round((api - today["p90"]) * 12, 2),
+                 "stage4_estimate_usd_per_month": stage4,
+                 "stage4_range_pct": _range_pct(stage4), "range_pct": _range_pct(today),
+                 "basis": "today's traffic: the API bill the lock recorded against this deployment's monthly cost "
+                          "(GPUs, engineering and on-call, monitoring, egress)"}
+    value = dp.get("value_of_measuring")
+    quote = ((measurement.get("kit") or {}).get("quote_usd"))
+    advice = measurement.get("advice") or {}
+    if calibration:
+        confidence = {"tier": tier.value, "basis": (f"speed calibrated on your benchmark: "
+                                                    f"{calibration['capacity_rps']} requests/s per replica measured, "
+                                                    f"{calibration['efficiency']}x the estimate"),
+                      "next_step": "Stage 7: canary this deployment on a slice of live traffic, with a frontier-API "
+                                   "holdout as the control"}
+    else:
+        confidence = {"tier": tier.value,
+                      "basis": ("estimate: how fast a replica really is is known only to "
+                                f"{dp['speed_range'][0]:g}-{dp['speed_range'][1]:g}x the roofline, so the deployment "
+                                "is sized for the slow end"),
+                      "next_step": (("Stage 5: run the benchmark kit on one GPU"
+                                     + (f" (about ${quote:,.0f})" if quote else "") + ". "
+                                     + "; ".join(advice.get("reasons") or []))
+                                    if advice.get("recommended") else
+                                    ("Stage 7: canary it on a slice of live traffic. Measuring in Stage 5 is "
+                                     "optional here: " + "; ".join(advice.get("already_fine") or [])))}
+    return base | {
+        "available": True, "refused": False, "tier": tier.value, "calibration": calibration,
+        "requirements": dp["requirements"], "speed_range": dp["speed_range"],
+        "deployment": best.to_dict() | {"flags": flags, "launch": launch_cfg},
+        "options": [o.to_dict() for o in dp["options"]], "considered": dp["considered"],
+        "ruled_out": dp["ruled_out"], "scenarios": dp["scenarios"], "tradeoff": dp["tradeoff"],
+        "value_of_measuring": value, "roi": roi_block, "confidence": confidence,
+        "cross_check": _cross_check(session, store, project, d, inp.group)}
+
+
+def _cross_check(session: Session, store: ObjectStore, project: Project, d: dict, group: dict) -> dict[str, Any]:
+    """Whether a simulator can independently check this deployment (for what Stage 5 registered), without running it."""
+    try:
+        d, group = _registered(session, store, project)
+    except (stages.StageNotReady, ValueError):
+        pass
+    ready = check(d, group)
+    out = {k: v for k, v in ready.items() if k in ("available", "reason", "engine")}
+    if ready.get("available"):
+        out["reason"] = (f"{ready['vidur_model']} on {ready['vidur_device']} has a real "
+                         f"{'Vidur' if ready['engine'] == 'vidur' else 'LLMServingSim'} profile: run the cross-check "
+                         "to simulate the deployment at its required peak")
+    return out
+
+
 # --- the stage ------------------------------------------------------------------------------
 
 @stages.preparer(Stage.SIMULATED)
@@ -628,7 +731,9 @@ def _prepare(session: Session, project: Project, commit_sha: str | None,
     run = stages.current_run(session, project.id, Stage.REGISTERED)
     if run is None:
         raise stages.StageNotReady("run Registered first: Simulated picks up its plan")
-    mode = str(params.get("mode") or "single")
+    mode = str(params.get("mode") or "deploy")
+    if mode == "deploy":  # sizing and configuration: no simulator needed
+        return commit_sha, list(run.snapshot_ids)
     if mode == "compare":  # compare mode is Vidur-only today (section 8); its own check doesn't go through check()
         if not _config["vidur_dir"] or not _config["vidur_python"]:
             raise stages.StageNotReady("Vidur isn't set up: set ORBIS_VIDUR_DIR and ORBIS_VIDUR_PYTHON")
@@ -650,7 +755,29 @@ def _simulate(ctx: stages.StageContext) -> stages.StageResult:
     store = ctx.store
     now = datetime.now(UTC)
     params = ctx.run.params or {}
-    mode = str(params.get("mode") or "single")
+    mode = str(params.get("mode") or "deploy")
+    if mode == "deploy":
+        result = roi.clean(deployment(ctx.session, store, ctx.project, run=ctx.run))
+        key = run_key(ctx.project.id, ctx.run.id, SIMULATION)
+        store.put(key, roi.dump(result))
+        headline: dict[str, Value] = {}
+        if not result.get("available"):
+            ctx.job.event(f"not sized: {result['reason']}")
+        elif result.get("refused"):
+            ctx.job.event(f"REFUSED: {result['refusal']['reason']}")
+        else:
+            dep = result["deployment"]
+            tier = Tier(result["tier"])
+            method = Method.ESTIMATED
+            ctx.job.event(f"deploy {dep['safe_replicas']} replicas of {dep['label']}"
+                          + (f", autoscaled from {dep['autoscale_min']}" if dep["autoscale"] else "")
+                          + f": {dep['cost_usd_per_month']['p50']:,.0f} USD/month typical")
+            headline["deployment_usd_per_month_p50"] = Value(dep["cost_usd_per_month"]["p50"], "USD/month",
+                                                             "orbis.economics.deploy", now, method, tier)
+            headline["deployment_replicas"] = Value(float(dep["safe_replicas"]), "replicas",
+                                                    "orbis.economics.deploy: 90th percentile of the draws", now,
+                                                    method, tier)
+        return stages.StageResult(artifacts=[key], headline=headline)
     locked = registration._locked(ctx.session, store, ctx.project)[2]
     c, set_by = panel.effective_for_run(ctx.session, store, ctx.run, locked)  # inherited from the Registered run
     ctx.job.event("constraints: " + (", ".join(f"{k}={v}" for k, v in c.to_dict().items() if v not in (None, [], ()))
@@ -701,15 +828,10 @@ def register_routes(app: FastAPI, *, DB, CurrentUser, own_project, store: Object
         saved = roi.artifact(store, run, SIMULATION) if run else None
         if saved:
             return {"run_id": str(run.id), "result": saved, "freshness": stages.stale_note(run)}
+        if stages.current_run(session, project.id, Stage.REGISTERED) is None:
+            return {"run_id": None, "result": None, "reason": "Run Registered first: Simulated sizes what was registered."}
         try:
-            decision, group = _registered(session, store, project)
+            return {"run_id": None, "result": roi.clean(deployment(session, store, project)), "freshness": None,
+                    "preview": True}
         except (stages.StageNotReady, ValueError) as e:
             return {"run_id": None, "result": None, "reason": str(e)}
-        preview = check(decision, group)  # eligibility only: never spawns a simulation on a GET
-        if preview["available"]:
-            engine_name = "Vidur" if preview["engine"] == "vidur" else "LLMServingSim"
-            return {"run_id": None, "result": None,
-                   "reason": (f"eligible: {preview['vidur_model']} on {preview['vidur_device']} has a real "
-                              f"{engine_name} profile. Run Simulated to actually simulate it (this view never "
-                              "runs it for you).")}
-        return {"run_id": None, "result": None, "reason": preview["reason"]}

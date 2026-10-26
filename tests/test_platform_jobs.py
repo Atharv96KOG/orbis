@@ -241,7 +241,7 @@ def test_python_m_orbis_worker_runs_due_jobs_and_exits(tmp_path, sessions):  # n
     with sessions() as s:
         run = s.get(StageRun, run_id)
         assert run.status == RunStatus.FAILED  # the worker runs discovery's executor; this project has no source
-        assert "repository source was removed" in run.error
+        assert "pinned no repository" in run.error
 
 
 # --- stage runs through the queue ---------------------------------------------------

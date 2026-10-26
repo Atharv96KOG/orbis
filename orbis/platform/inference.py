@@ -1,6 +1,6 @@
 """
-Inference, the face of the identity graph. The model calls Discovery found,
-laid over orbis-connect's graph so the explorer can lead with them.
+Inference, the face of the System Graph. The model calls Discovery found,
+laid over the graph so the explorer can lead with them.
 
 Each call site of the project's current Discovered run, as reviewed (a
 correction wins, a rejection drops it), becomes:
@@ -8,22 +8,28 @@ correction wins, a rejection drops it), becomes:
   - an endpoint node per provider: "OpenAI API", "Anthropic API", ..., or the
     self-hosted engine ("vLLM, self-hosted")
   - a CALLS edge to it, carrying the model and file:line, from the graph entity
-    that holds the call. That's the twin's code module at that file, else the
-    service of that name, else the repository.
+    whose files hold the call: the component of that service (the directory
+    with its build marker), else the repository the file is in
 
 Runtime evidence (the Discovered run's runtime.json, orbis.runtime) adds an
 "observed" CALLS edge, sourced "runtime:<kind>" (otel, service_graph, dns,
 egress), from each service the evidence saw calling a frontier provider: the
-graph's service of that name, else the repository. Code-derived edges stay
-"declared", sourced "discovery". A client the evidence couldn't attribute to a
-service gets no edge; runtime.json lists it.
+graph's workload or component of that name. A service the graph has no entity
+for gets no edge; runtime.json and the rail list it.
 
-The inference path is those endpoints, the entities that call them, and the
-services that RUN those modules. Twin services marked as inference nodes
-(self-hosted serving) are on it too.
+Configuration that points at a provider (the Discovered run's config layer) adds one "declared" CALLS edge
+per holder and provider, sourced "discovery:config". A Terraform finding is held by the block that encloses
+its file and line (an IAM grant of bedrock:InvokeModel, an inference profile); a setting in a Kubernetes or
+compose file by the workload whose definition holds that line; anything else by the component or
+repository the file is in. Every edge names the file and line it rests on.
+
+The inference path is those endpoints, the entities that call them, the
+workloads that RUN those components, and workloads or components that serve a
+model themselves (a serving-engine image).
 """
 from __future__ import annotations
 
+import posixpath
 from typing import Any
 
 from sqlalchemy import select
@@ -47,28 +53,76 @@ def endpoint_id(provider: str) -> str:
     return f"inference:{provider}"
 
 
-def call_sites(session: Session, project: Project) -> tuple[list[Detection], str | None]:
-    """The current Discovered run's call sites, as reviewed, and when that run finished."""
+def call_sites(session: Session, project: Project, layer: Layer = Layer.CALL_SITE) -> tuple[list[Detection], str | None]:
+    """The current Discovered run's call sites (or another layer's findings), as reviewed, and when that run finished."""
     run = stages.current_run(session, project.id, Stage.DISCOVERED)
     if run is None:
         return [], None
     rows = session.scalars(select(Detection).where(
-        Detection.stage_run_id == run.id, Detection.layer == Layer.CALL_SITE,
+        Detection.stage_run_id == run.id, Detection.layer == layer,
         Detection.status != DetectionStatus.REJECTED).order_by(Detection.file, Detection.line)).all()
     return list(rows), run.finished_at.isoformat() if run.finished_at else None
 
 
+class Holders:
+    """Which graph entity a finding at a file and line belongs to."""
+
+    def __init__(self, entities: list[dict]):
+        self.components: dict[str, dict] = {}
+        self.repositories: dict[str, dict] = {}
+        self.workloads: dict[str, list[dict]] = {}  # file -> workloads defined in it
+        self.by_name: dict[str, list[dict]] = {}
+        self.blocks: dict[str, list[tuple[int, dict]]] = {}  # "<terraform root label>/<file>" -> [(line, entity)]
+        for e in entities:
+            props = e.get("properties", {})
+            kind = props.get("kind")
+            if kind == "component":
+                self.components[props.get("path", e["name"])] = e
+            elif kind == "repository" and props.get("path"):
+                self.repositories[props["path"]] = e
+            elif kind == "workload" and props.get("file"):
+                self.workloads.setdefault(props["file"], []).append(e)
+            if kind in ("component", "workload"):
+                self.by_name.setdefault(normalize_service(e["name"].rsplit("/", 1)[-1]), []).append(e)
+            label = next((s.split(":", 1)[1] for s in e.get("sources", []) if s.startswith("terraform:")), None)
+            if label and kind in ("resource", "module", "data_source") and props.get("file"):
+                self.blocks.setdefault(posixpath.normpath(f"{label}/{props['file']}"), []).append((int(props.get("line") or 0), e))
+
+    def of_file(self, file: str, service: str) -> tuple[dict | None, str]:
+        """The component of `service`, else the repository `file` is in."""
+        if service in self.components:
+            return self.components[service], "the component holding this file"
+        repository = self.repositories.get(file.split("/", 1)[0])
+        return (repository, "the repository holding this file") if repository else (None, "")
+
+    def of_config(self, file: str, line: int, service: str) -> tuple[dict | None, str]:
+        """(the entity a config finding belongs to, why), or (None, "") when the graph has none."""
+        if file.endswith(".tf"):
+            entries = self.blocks.get(file, [])
+            enclosing = [(start, e) for start, e in entries if start <= line]
+            if enclosing:
+                return max(enclosing, key=lambda t: t[0])[1], "the Terraform block at this line"
+        for workload in self.workloads.get(file, []):
+            props = workload["properties"]
+            if int(props.get("line") or 0) <= line <= int(props.get("end_line") or 0):
+                return workload, "the workload this line defines"
+        return self.of_file(file, service)
+
+    def of_service(self, name: str) -> dict | None:
+        """The one workload or component named `name` (normalized), if exactly one is."""
+        found = self.by_name.get(normalize_service(name.rsplit("/", 1)[-1]), [])
+        return found[0] if len(found) == 1 else None
+
+
 def overlay(entities: list[dict], relationships: list[dict], detections: list[Detection],
-            seen_at: str | None = None, runtime: dict[str, Any] | None = None) -> dict[str, Any]:
+            seen_at: str | None = None, runtime: dict[str, Any] | None = None,
+            configured: list[Detection] = ()) -> dict[str, Any]:
     """{entities, relationships, inference}: what the explorer adds to the graph for inference. `runtime` is the
-    Discovered run's runtime.json, if it has one."""
-    modules = {e["properties"].get("path"): e for e in entities
-               if e.get("properties", {}).get("kind") == "code_module" and e["properties"].get("path")}
-    services = {e["name"]: e for e in entities if e.get("properties", {}).get("kind") == "service"}
-    repository = next((e for e in entities if e.get("properties", {}).get("kind") == "repository"), None)
+    Discovered run's runtime.json, if it has one; `configured`, the run's config-layer findings."""
+    holders = Holders(entities)
 
     endpoints: dict[str, dict] = {}
-    edges, sites, holders = [], [], set()
+    edges, sites, holding = [], [], set()
 
     def endpoint_for(provider: Provider, source: str) -> dict:
         endpoint = endpoints.get(provider.value)
@@ -87,7 +141,7 @@ def overlay(entities: list[dict], relationships: list[dict], detections: list[De
     for d in detections:
         effective = d.effective
         provider = Provider(effective["provider"])
-        holder = (modules.get(d.file) or services.get(str(effective["service"]).rsplit("/", 1)[-1]) or repository)
+        holder, _why = holders.of_file(d.file, str(effective["service"]))
         endpoint = endpoint_for(provider, "discovery")
         props = endpoint["properties"]
         props["call_sites"] += 1
@@ -104,7 +158,7 @@ def overlay(entities: list[dict], relationships: list[dict], detections: list[De
                 "usage": d.usage or [], "use": describe_usage(d.usage or [])}
         sites.append(site)
         if holder:
-            holders.add(holder["id"])
+            holding.add(holder["id"])
             edges.append({
                 "id": f"inference:{d.id}", "source_entity": holder["id"], "target_entity": endpoint["id"],
                 "relationship_type": "CALLS", "relationship_class": "declared", "confidence": d.confidence,
@@ -114,13 +168,12 @@ def overlay(entities: list[dict], relationships: list[dict], detections: list[De
                 "use": describe_usage(d.usage or []),
             })
 
-    by_key = {normalize_service(name): e for name, e in services.items()}
     observed = []
     for o in (runtime or {}).get("observations", []):
         if not o.get("service"):
             continue
         provider = Provider(o["provider"])
-        holder = services.get(o["service"]) or by_key.get(normalize_service(o["service"])) or repository
+        holder = holders.of_service(o["service"])
         endpoint = endpoint_for(provider, "runtime")
         props = endpoint["properties"]
         for model in o.get("models", []):
@@ -129,7 +182,7 @@ def overlay(entities: list[dict], relationships: list[dict], detections: list[De
         observed.append({"service": o["service"], "provider": provider.value, "kind": o["kind"], "host": o["host"],
                          "count": o["count"], "endpoint": endpoint["id"], "entity": holder["id"] if holder else None})
         if holder:
-            holders.add(holder["id"])
+            holding.add(holder["id"])
             edges.append({
                 "id": f"runtime:{o['kind']}:{o['client']}:{provider.value}:{o['host']}",
                 "source_entity": holder["id"], "target_entity": endpoint["id"], "relationship_type": "CALLS",
@@ -138,10 +191,37 @@ def overlay(entities: list[dict], relationships: list[dict], detections: list[De
                 "evidence": [f"{o['client']} -> {o['host']} x{o['count']}", *o.get("evidence", [])],
             })
 
-    path = set(holders) | {e["id"] for e in endpoints.values()}
-    for r in relationships:  # the services that run the calling modules
-        if r.get("relationship_type") == "RUNS" and r.get("target_entity") in holders:
+    configs: dict[tuple[str, str], dict] = {}  # one edge per holder and provider, however many settings
+    for d in configured:
+        effective = d.effective
+        holder, why = holders.of_config(d.file, d.line, str(effective["service"]))
+        if holder is None:
+            continue
+        provider = Provider(effective["provider"])
+        endpoint = endpoint_for(provider, "discovery")
+        if effective["model"] and effective["model"] not in endpoint["properties"]["models"]:
+            endpoint["properties"]["models"].append(effective["model"])
+        edge = configs.get((holder["id"], provider.value))
+        if edge is None:
+            edge = configs[(holder["id"], provider.value)] = {
+                "id": f"config:{holder['id']}:{provider.value}", "source_entity": holder["id"],
+                "target_entity": endpoint["id"], "relationship_type": "CALLS", "relationship_class": "declared",
+                "confidence": d.confidence, "source": "discovery:config", "first_seen": seen_at, "last_seen": seen_at,
+                "evidence": [why], "settings": 0, "models": []}
+        edge["settings"] += 1
+        if effective["model"] and effective["model"] not in edge["models"]:
+            edge["models"].append(effective["model"])
+        if len(edge["evidence"]) < 6:
+            edge["evidence"].append(f"{d.file}:{d.line} {'; '.join(d.evidence)}")
+        holding.add(holder["id"])
+    for edge in configs.values():
+        edge["evidence"].insert(1, f"{edge['settings']} setting(s); models: {', '.join(edge['models']) or 'not named'}")
+        edges.append(edge)
+
+    path = set(holding) | {e["id"] for e in endpoints.values()}
+    for r in relationships:  # the workloads that run the calling components
+        if r.get("relationship_type") == "RUNS" and r.get("target_entity") in holding:
             path.add(r["source_entity"])
-    path |= {e["id"] for e in services.values() if e.get("properties", {}).get("is_inference_node")}
+    path |= {e["id"] for e in entities if e.get("properties", {}).get("is_inference_node")}
     return {"entities": list(endpoints.values()), "relationships": edges,
             "inference": {"nodes": sorted(path), "call_sites": sites, "observed": observed}}

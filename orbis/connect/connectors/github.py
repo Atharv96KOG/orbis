@@ -20,7 +20,7 @@ A user's private repos are listed when the token belongs to that user (via
 `repositories`, only those repos are read -- each fetched directly with
 GET /repos/{owner}/{name}, nothing else listed -- and one that can't be found
 is a warning. A repo's URL is
-its provider_id, so other connectors (e.g. the twin) can match it.
+its provider_id, so other connectors (e.g. the repository connector) can match it.
 
 A deploy relationship is only created when a workflow job names its target
 outright -- never inferred from a name or command:

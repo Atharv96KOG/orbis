@@ -1,5 +1,5 @@
 """
-Object storage for artifacts: raw traces, twin graphs, profiling CSVs, sim outputs.
+Object storage for artifacts: source snapshots, System Graphs, raw traces, profiling CSVs, sim outputs.
 
 An object is written once under a key and never overwritten, so a stage run's
 artifacts stay exactly what it produced. put() returns the object's size and

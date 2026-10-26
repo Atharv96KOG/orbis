@@ -93,6 +93,10 @@ class Assumptions:
     max_retention_days: int | None = None  # longest the provider may keep prompts; None: any; 0: none at all
     require_zero_retention: bool = False  # a zero-data-retention option must exist
     required_certifications: tuple[str, ...] = ()  # e.g. ("SOC 2 Type II", "HIPAA (BAA available)")
+    # where the model may run: any of these rules hosted per-token endpoints out (orbis.economics.own_gpus)
+    own_weights: bool = False          # fine-tuned or custom weights no hosted endpoint serves
+    data_in_own_account: bool = False  # prompts and outputs must stay inside the customer's own cloud account
+    dedicated_capacity: bool = False   # no shared rate limits; capacity and latency the customer controls
     # quality: what kind of work the public-preference prior is read on, and an optional floor
     quality_focus: str = "overall"  # overall | coding | hard_prompts | instruction_following | math | longer_query
     quality_capabilities: tuple[str, ...] = ()  # benchmark tags a quality verdict counts; empty: chosen from the

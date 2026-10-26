@@ -172,7 +172,7 @@ def start_run(session: Session, project: Project, stage: Stage | str, *, commit_
               inline: bool = False) -> StageRun:
     """Record a new run of `stage` with its inputs, and enqueue the job that runs it.
 
-    inline=True: the caller runs it itself, right away (orbis-serve's local discovery). No job is queued and no
+    inline=True: the caller runs it itself, right away, in this process. No job is queued and no
     preparer runs; the caller passes the inputs, then calls mark_running and complete_run or fail_run.
 
     Raises StageNotReady if the stage can't start. On losing a race to start the same stage, the session is
