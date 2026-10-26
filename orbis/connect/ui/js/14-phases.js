@@ -16,14 +16,14 @@
       text: "One short benchmark on the locked GPU, priced first, that replaces the speed estimate with a measurement." },
     { n: 6, title: "Size and configure", stages: ["simulated"], milestone: "M5",
       text: "How to run it: replicas, GPUs, precision and batch size, written out as launch settings." },
-    { n: 7, title: "Canary", stages: ["canaried"], milestone: "M6", hidden: true,
+    { n: 7, title: "Canary", stages: ["canaried"], milestone: "M6",
       text: "Shadow, then weighted canary traffic on the recommended configuration. Predicted versus measured " +
             "results earn the calibrated tier, and verified savings become the invoice." },
-    { n: 8, title: "Drift watch", stages: ["monitored"], milestone: "M7", hidden: true,
+    { n: 8, title: "Drift watch", stages: ["monitored"], milestone: "M7",
       text: "Usage, prices and model releases watched over time, with an alert only when the recommendation " +
             "changes, the SLO is at risk, or cost moves." },
   ];
-  const SHOWN_PHASES = PHASES.filter((ph) => !ph.hidden);  // Canary and Drift watch are left out of the UI for now
+  const SHOWN_PHASES = PHASES;
   const PHASE_STATE = {
     complete: { cls: "good", label: "Complete", d: "M3.5 8.5 6.5 11.5 12.5 4.5" },
     running: { cls: "active", label: "Running", d: "M8 2.5a5.5 5.5 0 1 1 0 11a5.5 5.5 0 1 1 0-11ZM8 5v3.2l2 1.3" },
