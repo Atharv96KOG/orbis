@@ -4,8 +4,8 @@ import pytest
 from orbis.connect.connectors.aws.connector import AwsConnector
 from orbis.connect.connectors.base import Connector
 from orbis.connect.connectors.github import GitHubConnector
+from orbis.connect.connectors.repository import RepositoryConnector
 from orbis.connect.connectors.terraform import TerraformConnector
-from orbis.connect.connectors.twin import TwinConnector
 
 
 def test_collect_is_required():
@@ -30,6 +30,6 @@ def test_warnings_default_to_empty_and_are_a_copy():
     assert c.warnings == ["something was skipped"]
 
 
-@pytest.mark.parametrize("cls", [AwsConnector, TerraformConnector, GitHubConnector, TwinConnector])
+@pytest.mark.parametrize("cls", [AwsConnector, TerraformConnector, GitHubConnector, RepositoryConnector])
 def test_every_connector_implements_the_interface(cls):
     assert issubclass(cls, Connector)

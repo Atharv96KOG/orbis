@@ -2,11 +2,11 @@
 orbis-connect: run the configured connectors, build and validate the graph,
 and write it out.
 
-  orbis-connect --config orbis-connect.yaml [--connector aws|terraform|github|twin|all]
+  orbis-connect --config orbis-connect.yaml [--connector aws|terraform|github|repository|all]
                 [--output DIR] [--incremental] [--verbose] [--dry-run]
 
 Writes, under the output directory:
-  observations/{aws,terraform,github,twin}.json
+  observations/{aws,terraform,github,repository}.json
   graph/{system_graph,entities,relationships}.json
   graph/explorer.html  -- open it in a browser: the graph, offline, in one file
   reports/summary.{json,txt}, reports/diff.json
@@ -46,12 +46,8 @@ import logging
 import os
 import re
 import sys
-import threading
-import time
-from collections import Counter
-from dataclasses import asdict, dataclass, field
+from dataclasses import asdict
 from datetime import UTC, datetime
-from enum import Enum
 from pathlib import Path
 from typing import Any
 
@@ -62,10 +58,20 @@ from orbis.connect import secrets
 from orbis.connect.connectors.base import Connector
 from orbis.connect.explorer import explorer_payload, render_explorer
 from orbis.connect.models import Observation
-from orbis.connect.pipeline import ConnectResult, run_connect
+from orbis.connect.pipeline import (
+    ERROR,
+    SUCCESS,
+    WARNING,
+    ConnectorResult,
+    ConnectResult,
+    collect,
+    json_default,
+    run_connect,
+    summarize,
+)
 from orbis.connect.validate import GraphValidationError
 
-CONNECTOR_NAMES = ("aws", "terraform", "github", "twin")
+CONNECTOR_NAMES = ("aws", "terraform", "github", "repository")
 DEFAULT_OUTPUT = "orbis-output"
 DEFAULT_TIMEOUT_SECONDS = 1800
 
@@ -75,13 +81,13 @@ SCHEMA: dict[str, dict[str, type]] = {
                   "state_profile": str, "repository_url": str, "timeout_seconds": int},
     "github": {"enabled": bool, "owner": str, "repositories": list, "include_codeowners": bool, "api_url": str,
                "timeout_seconds": int},
-    "twin": {"enabled": bool, "root": str, "repository_url": str, "timeout_seconds": int},
+    "repository": {"enabled": bool, "root": str, "repository_url": str, "timeout_seconds": int},
 }
-REQUIRED = {"github": ("owner",), "twin": ("root",)}  # terraform needs root or roots: checked below
+REQUIRED = {"github": ("owner",), "repository": ("root",)}  # terraform needs root or roots: checked below
 ACCOUNTS_SCHEMA: dict[str, type] = {"role_name": str, "ids": list, "organization": bool}
 ROOT_SCHEMA: dict[str, type] = {"root": str, "state": str, "state_region": str, "state_profile": str}
 STATE_KEYS = ("state", "state_region", "state_profile")
-HTTPS_KEYS = {("github", "api_url"), ("twin", "repository_url"), ("terraform", "repository_url")}
+HTTPS_KEYS = {("github", "api_url"), ("repository", "repository_url"), ("terraform", "repository_url")}
 
 SECRET_ENV_VARS = ("GITHUB_TOKEN", "AWS_ACCESS_KEY_ID", "AWS_SECRET_ACCESS_KEY", "AWS_SESSION_TOKEN")
 CREDENTIAL_KEY = re.compile(r"token|secret|passw|access_key|credential|private_key|api_key", re.IGNORECASE)
@@ -89,7 +95,6 @@ CREDENTIAL_VALUE = re.compile(
     r"gh[pousr]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,}|(?:AKIA|ASIA)[A-Z0-9]{16}"
 )
 
-SUCCESS, WARNING, ERROR = "SUCCESS", "WARNING", "ERROR"
 GRAPH_FILES = ("graph/system_graph.json", "graph/entities.json", "graph/relationships.json")
 EXPLORER = "graph/explorer.html"
 UNTRACKED_FIELDS = ("first_seen", "last_seen")  # change every run; not a change in the graph
@@ -284,63 +289,20 @@ def _github(section: dict, base: Path) -> Connector:
                            api_url=section.get("api_url", API_URL), repositories=section.get("repositories"))
 
 
-def _twin(section: dict, base: Path) -> Connector:
-    from orbis.connect.connectors.twin import TwinConnector
+def _repository(section: dict, base: Path) -> Connector:
+    from orbis.connect.connectors.repository import RepositoryConnector
     root = (base / section["root"]).resolve()
     if not root.is_dir():
-        raise FileNotFoundError(f"twin root not found: {root}")
-    return TwinConnector(root, repository_url=section.get("repository_url"))
+        raise FileNotFoundError(f"repository root not found: {root}")
+    return RepositoryConnector(root.parent, {root.name: section.get("repository_url")})
 
 
-FACTORIES = {"aws": _aws, "terraform": _terraform, "github": _github, "twin": _twin}
-
-
-@dataclass
-class ConnectorResult:
-    name: str
-    status: str
-    observations: list[Observation] = field(default_factory=list)
-    warnings: list[str] = field(default_factory=list)
-    error: str | None = None
-    duration_seconds: float = 0.0
-    reused: bool = False
+FACTORIES = {"aws": _aws, "terraform": _terraform, "github": _github, "repository": _repository}
 
 
 def run_connector(name: str, section: dict, base: Path) -> ConnectorResult:
-    log.info("%s: collecting", name)
-    timeout = section.get("timeout_seconds", DEFAULT_TIMEOUT_SECONDS)
-    start = time.monotonic()
-    outcome: dict[str, Any] = {}
-
-    def work():
-        try:
-            connector = FACTORIES[name](section, base)
-            outcome["observations"] = connector.collect()
-            outcome["warnings"] = connector.warnings
-        except Exception as e:  # noqa: BLE001 -- one connector failing must not stop the others
-            outcome["error"] = e
-
-    # A daemon thread, so a connector stuck past its timeout can't keep the process alive.
-    thread = threading.Thread(target=work, name=f"orbis-connect-{name}", daemon=True)
-    thread.start()
-    thread.join(timeout)
-
-    if thread.is_alive():
-        result = ConnectorResult(name, ERROR, error=f"timed out after {timeout}s")
-        log.error("%s: ERROR %s", name, result.error)
-    elif "error" in outcome:
-        e = outcome["error"]
-        result = ConnectorResult(name, ERROR, error=f"{type(e).__name__}: {e}")
-        log.error("%s: ERROR %s", name, result.error)
-        log.debug("%s: traceback", name, exc_info=(type(e), e, e.__traceback__))
-    else:
-        result = ConnectorResult(name, SUCCESS, outcome["observations"], list(outcome["warnings"]))
-        if not result.observations:
-            result.warnings.append("collected no observations")
-        if result.warnings:
-            result.status = WARNING
-    result.duration_seconds = round(time.monotonic() - start, 3)
-    return result
+    return collect(name, lambda: FACTORIES[name](section, base),
+                   section.get("timeout_seconds", DEFAULT_TIMEOUT_SECONDS))
 
 
 def load_observations(path: Path) -> list[Observation]:
@@ -407,22 +369,12 @@ def _install_logging(verbose: bool, redact: Redactor) -> tuple[logging.Handler, 
 
 # --- output -------------------------------------------------------------------------
 
-def _default(value: Any) -> Any:
-    if isinstance(value, datetime):
-        return value.isoformat()
-    if isinstance(value, Enum):
-        return value.value
-    if isinstance(value, (set, frozenset)):
-        return sorted(value)
-    raise TypeError(f"not JSON serializable: {type(value).__name__}")
-
-
 class Writer:
     def __init__(self, root: Path, redact: Redactor):
         self.root, self.redact, self.written = root, redact, []
 
     def dumps(self, data: Any) -> str:
-        return self.redact(json.dumps(data, indent=2, default=_default) + "\n")
+        return self.redact(json.dumps(data, indent=2, default=json_default) + "\n")
 
     def json(self, rel: str, data: Any) -> None:
         self.text(rel, self.dumps(data))
@@ -468,42 +420,6 @@ def diff_graphs(previous: dict | None, entities: list[dict], relationships: list
         "relationships": compare(previous["relationships"], relationships, lambda r: {
             "id": r["id"], "relationship_type": r["relationship_type"],
             "source_entity": r["source_entity"], "target_entity": r["target_entity"], "source": r["source"]}),
-    }
-
-
-def summarize(results: list[ConnectorResult], graph: ConnectResult | None, graph_errors: list[str],
-              generated_at: str, diff: dict[str, Any] | None) -> dict[str, Any]:
-    failed = [r.name for r in results if r.status == ERROR]
-    status = "INVALID" if graph is None else "INCOMPLETE" if failed else "COMPLETE"
-    g = graph.graph if graph else nx.MultiDiGraph()
-    changes = None
-    if diff and diff["entities"] is not None:
-        changes = {kind: {k: len(v) for k, v in diff[kind].items()} for kind in ("entities", "relationships")}
-    return {
-        "generated_at": generated_at,
-        "status": status,
-        "complete": status == "COMPLETE",
-        "failed_connectors": failed,
-        "connectors": [
-            {"name": r.name, "status": r.status, "observations": len(r.observations), "reused": r.reused,
-             "warnings": r.warnings, "error": r.error, "duration_seconds": r.duration_seconds}
-            for r in results
-        ],
-        "graph": {
-            "valid": graph is not None,
-            "errors": graph_errors,
-            "entities": g.number_of_nodes(),
-            "relationships": g.number_of_edges(),
-            "entities_by_type": dict(sorted(Counter(str(d["type"]) for _, d in g.nodes(data=True)).items())),
-            "relationships_by_type": dict(sorted(
-                Counter(str(d["relationship_type"]) for _, _, d in g.edges(data=True)).items())),
-        },
-        "changes_since_previous_run": changes,
-        "candidate_matches": [asdict(c) for c in graph.candidates] if graph else [],
-        "unresolved_references": [
-            {"source": u.observation.source, "external_id": u.observation.external_id, "reference": u.reference}
-            for u in graph.unresolved
-        ] if graph else [],
     }
 
 
@@ -703,9 +619,9 @@ def _plan(config: dict[str, Any], names: list[str], base: Path, output: Path, in
             lines.append(f"  github     owner: {section['owner']}; repos: {repos}; api: {section.get('api_url', 'github.com')}; "
                          f"codeowners: {section.get('include_codeowners', False)}; GITHUB_TOKEN: {token}; "
                          f"timeout {timeout}s")
-        elif name == "twin":
+        elif name == "repository":
             root = (base / section["root"]).resolve()
-            lines.append(f"  twin       root: {root} ({'exists' if root.is_dir() else 'NOT FOUND'}); "
+            lines.append(f"  repository root: {root} ({'exists' if root.is_dir() else 'NOT FOUND'}); "
                          f"repository: {section.get('repository_url', 'not linked')}; timeout {timeout}s")
     if incremental:
         reused = [n for n in enabled_connectors(config) if n not in names]

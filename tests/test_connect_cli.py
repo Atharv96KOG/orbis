@@ -14,6 +14,7 @@ from orbis.connect.models import EntityType
 
 REPO = Path(__file__).resolve().parent.parent
 FIXTURE_TF = REPO / "tests" / "fixtures" / "terraform"
+SAMPLE_REPO = REPO / "tests" / "fixtures" / "repositories" / "support-app"
 TOKEN = "ghp_" + "x" * 36
 AWS_SECRET = "aws-secret-sentinel-0123456789"
 
@@ -86,7 +87,7 @@ def test_help_lists_every_flag(capsys):
     out = capsys.readouterr().out
     for flag in ("--help", "--config", "--connector", "--output", "--verbose", "--dry-run"):
         assert flag in out
-    assert "aws,terraform,github,twin,all" in out
+    assert "aws,terraform,github,repository,all" in out
 
 
 def test_connector_flag_rejects_unknown_values(tmp_path):
@@ -129,7 +130,7 @@ def test_example_config_is_valid_and_safe():
     raw = yaml.safe_load(example.read_text())
     assert cli.validate_config(raw) == []
     assert not raw["connectors"]["aws"]["enabled"] and not raw["connectors"]["github"]["enabled"]
-    assert cli.selected_connectors(raw, "all") == ["terraform", "twin"]
+    assert cli.selected_connectors(raw, "all") == ["terraform", "repository"]
 
 
 # --- dry run ------------------------------------------------------------------
@@ -301,7 +302,7 @@ def test_a_connector_that_exceeds_its_timeout_is_an_error(tmp_path):
     ({"aws": {"timeout_seconds": 0}}, "timeout_seconds: must be positive"),
     ({"aws": {"timeout_seconds": True}}, "timeout_seconds: must be a int"),
     ({"github": {"owner": "acme", "api_url": "http://ghe.example.com"}}, "must be an https:// URL"),
-    ({"twin": {}}, "connectors.twin.root: required"),
+    ({"repository": {}}, "connectors.repository.root: required"),
 ])
 def test_new_config_keys_are_validated(section, message):
     assert any(message in e for e in cli.validate_config({"connectors": section})), cli.validate_config(
@@ -314,16 +315,16 @@ def test_full_config_is_valid():
                 "accounts": {"role_name": "OrbisReadOnly", "ids": ["222222222222"], "organization": True}},
         "terraform": {"root": ".", "state": "s3://tf-state/prod.tfstate", "state_region": "us-east-1"},
         "github": {"owner": "acme", "api_url": "https://github.example.com/api/v3"},
-        "twin": {"root": ".", "repository_url": "https://github.com/acme/web"},
+        "repository": {"root": ".", "repository_url": "https://github.com/acme/web"},
     }}) == []
 
 
-def test_dry_run_describes_accounts_state_and_twin(tmp_path, capsys):
+def test_dry_run_describes_accounts_state_and_repository(tmp_path, capsys):
     config = write_config(
         tmp_path,
         aws={"accounts": {"role_name": "OrbisReadOnly", "organization": True}},
         terraform={"root": str(FIXTURE_TF), "state": "s3://tf-state/prod.tfstate"},
-        twin={"root": str(REPO / "demo" / "sample_repo"), "repository_url": "https://github.com/acme/agent"},
+        repository={"root": str(SAMPLE_REPO), "repository_url": "https://github.com/acme/agent"},
     )
     assert run(tmp_path, "--dry-run", config=config) == 0
     out = capsys.readouterr().out
@@ -332,10 +333,11 @@ def test_dry_run_describes_accounts_state_and_twin(tmp_path, capsys):
     assert "repository: https://github.com/acme/agent" in out
 
 
-def test_twin_connector_runs_through_the_cli(tmp_path):
-    config = write_config(tmp_path, twin={"root": str(REPO / "demo" / "sample_repo")})
+def test_repository_connector_runs_through_the_cli(tmp_path):
+    config = write_config(tmp_path, repository={"root": str(SAMPLE_REPO)})
     assert run(tmp_path, config=config) == 0
-    assert any(o["external_id"] == "service:inference-svc" for o in read(tmp_path / "out", "observations/twin.json"))
+    observed = read(tmp_path / "out", "observations/repository.json")
+    assert any(o["external_id"] == "workload:support-app/k8s/deployment.yaml#Deployment/inference-svc" for o in observed)
 
 
 # --- incremental runs and the diff --------------------------------------------

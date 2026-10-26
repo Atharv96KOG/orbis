@@ -33,7 +33,7 @@ connectors:
     include_codeowners: false
     # api_url: https://github.example.com/api/v3   # GitHub Enterprise Server
 
-  twin:
+  repository:
     enabled: true
-    root: demo/sample_repo      # a local checkout to analyse statically; nothing is executed
+    root: tests/fixtures/repositories/support-app   # a checkout, read statically; nothing is executed
     # repository_url: https://github.com/your-org/your-repo   # links it to the GitHub connector's repo

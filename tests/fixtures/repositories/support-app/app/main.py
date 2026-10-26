@@ -1,7 +1,7 @@
 """
 A small, realistic RAG-style service: FastAPI front door, a Postgres
-lookup, and a call out to an LLM-serving backend. This is the repo Orbis
-will build a twin of and then answer "what should we run this on".
+lookup, and a call out to an LLM-serving backend: a sample repository the
+connector tests read.
 """
 import os
 
