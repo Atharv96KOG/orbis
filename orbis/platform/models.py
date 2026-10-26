@@ -1,4 +1,5 @@
 """
+Repository sources became several per project, fetched over HTTPS only (migration 0009).
 M7-M8 add monitor, drift_check and alert (migration 0007), and the canary evidence kinds (0006).
 
 The M0 tables: org, user, project, stage_run, job, job_event, credential, audit_log.
@@ -250,7 +251,7 @@ def _audit_log_is_append_only(_mapper, _connection, target):
 
 class SourceKind(StrEnum):
     GITHUB = "github"  # through the read-only Orbis GitHub App
-    ZIP = "zip"        # an uploaded archive
+    GIT = "git"        # any HTTPS git host, with an access token the customer made for Orbis
 
 
 class DetectionStatus(StrEnum):
@@ -268,19 +269,23 @@ class CorrectionAction(StrEnum):
 
 
 class RepoSource(Base):
-    """Where a project's code comes from. One per project; connecting another replaces it."""
+    """A repository a project's code comes from (see orbis.platform.sources). A project has one or more; `name`
+    is the repository's directory in a Discovery workspace, so every path Discovery reports starts with it."""
 
     __tablename__ = "repo_source"
+    __table_args__ = (UniqueConstraint("project_id", "name"),)
 
     id: Mapped[uuid.UUID] = mapped_column(Uuid, primary_key=True, default=uuid.uuid4)
-    project_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("project.id"), unique=True)
+    project_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("project.id"), index=True)
+    name: Mapped[str] = mapped_column(String(100))
     kind: Mapped[SourceKind] = mapped_column(_enum(SourceKind, "repo_source_kind"))
+    url: Mapped[str] = mapped_column(String(500))  # https, never with credentials in it
+    default_branch: Mapped[str | None] = mapped_column(String(200))
     github_installation_id: Mapped[int | None] = mapped_column(BigInteger)
     github_repository: Mapped[str | None] = mapped_column(String(200))  # owner/name
-    default_branch: Mapped[str | None] = mapped_column(String(200))
-    upload_key: Mapped[str | None] = mapped_column(String(500))  # object-store key of the uploaded zip
-    upload_sha256: Mapped[str | None] = mapped_column(String(64))
-    upload_size: Mapped[int | None] = mapped_column(BigInteger)
+    credential_id: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("credential.id"))  # kind git: the token
+    username: Mapped[str | None] = mapped_column(String(100))  # kind git: who the host takes the token from
+    read_only: Mapped[str] = mapped_column(String(32))  # "enforced" (the App), "verified", "unverified" or "public"
     created_by: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("user.id"))
     created_at: Mapped[datetime] = mapped_column(UTCDateTime, default=utcnow)
     updated_at: Mapped[datetime] = mapped_column(UTCDateTime, default=utcnow, onupdate=utcnow)

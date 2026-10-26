@@ -61,6 +61,10 @@ class KeyRing:
             self._keys[key_id] = key
             self._sealing = self._sealing or key_id
 
+    @property
+    def can_seal(self) -> bool:
+        return self._sealing is not None
+
     def seal(self, plaintext: str, associated_data: bytes) -> tuple[str, bytes]:
         if self._sealing is None:
             raise CredentialError("no credential key is configured: set ORBIS_CREDENTIAL_KEYS (see "

@@ -1,9 +1,9 @@
 """
 Isolated scan workspaces. Each scan gets a fresh private directory (mode 0700),
-removed when it ends. Source arrives by a shallow git fetch or from a checked
-zip, and nothing in it is executed.
+removed when it ends. Source arrives by a shallow git fetch, and nothing in it
+is executed.
 
-git
+git (read-only: git ls-remote and git fetch are the only commands that reach a remote)
   - one commit, fetched shallow
   - no hooks, no filters (LFS is skipped), no submodules
   - symlinks checked out as plain files
@@ -13,7 +13,7 @@ git
     never in the URL, argv or .git/config
   - .git removed after checkout
 
-zip
+zip (a stored snapshot, unpacked again to replay a correction)
   - no entry may escape the directory (absolute paths, .., drive letters)
   - symlinks, special files and encrypted entries are refused
   - at most MAX_FILES entries and MAX_UNPACKED_BYTES, counted while
@@ -45,7 +45,7 @@ from orbis.connect import secrets as secret_registry
 from orbis.detect.config import SECRET_NAME
 from orbis.detect.files import list_files
 
-MAX_UPLOAD_BYTES = 200 * 1024 * 1024
+MAX_ARCHIVE_BYTES = 200 * 1024 * 1024
 MAX_UNPACKED_BYTES = 1024 * 1024 * 1024
 MAX_FILES = 100_000
 GIT_TIMEOUT = 600
@@ -73,13 +73,9 @@ def workspace(root: str | None = None) -> Iterator[Path]:
 
 # --- git ----------------------------------------------------------------------------
 
-def git_fetch(dest: Path, url: str, ref: str, *, token: str | None = None, allow_file: bool = False) -> str:
-    """Check out `ref` (a commit SHA or a branch) of `url` into `dest`; return the commit SHA."""
-    if not url.startswith("https://") and not (allow_file and url.startswith("file://")):
-        raise SourceError(f"only https:// repositories can be fetched, not {url.split(':', 1)[0]}://")
-    dest.mkdir(parents=True)
-    home = dest.parent / ".git-home"
-    home.mkdir(exist_ok=True)
+def _git_env(home: Path, token: str | None, username: str, allow_file: bool) -> dict[str, str]:
+    """The environment every git command runs in: no user or system config, no prompts, no hooks, https only,
+    and the token (if any) as an Authorization header."""
     config = [
         ("core.hooksPath", os.devnull), ("core.symlinks", "false"), ("core.fsmonitor", "false"),
         ("protocol.allow", "never"), ("protocol.https.allow", "always"), ("submodule.recurse", "false"),
@@ -89,34 +85,71 @@ def git_fetch(dest: Path, url: str, ref: str, *, token: str | None = None, allow
     if allow_file:
         config.append(("protocol.file.allow", "always"))
     if token:
-        basic = base64.b64encode(f"x-access-token:{token}".encode()).decode()
+        basic = base64.b64encode(f"{username}:{token}".encode()).decode()
         config.append(("http.extraHeader", f"Authorization: Basic {basic}"))
     env = {"PATH": os.environ.get("PATH", "/usr/bin:/bin"), "HOME": str(home), "LANG": "C",
            "GIT_CONFIG_NOSYSTEM": "1", "GIT_CONFIG_GLOBAL": os.devnull, "GIT_TERMINAL_PROMPT": "0",
            "GIT_LFS_SKIP_SMUDGE": "1", "GIT_CONFIG_COUNT": str(len(config))}
     for i, (key, value) in enumerate(config):
         env[f"GIT_CONFIG_KEY_{i}"], env[f"GIT_CONFIG_VALUE_{i}"] = key, value
+    return env
 
-    def git(*args: str) -> str:
-        done = subprocess.run(["git", *args], cwd=dest, env=env, capture_output=True, text=True,
-                              timeout=GIT_TIMEOUT, check=False)
-        if done.returncode != 0:
-            raise SourceError(f"git {args[0]} failed: {_redact(done.stderr.strip())[-400:]}")
-        return done.stdout.strip()
 
-    git("init", "-q")
-    git("fetch", "--depth=1", "--no-tags", "--no-recurse-submodules", "--quiet", url, ref)
-    git("checkout", "-q", "--no-recurse-submodules", "FETCH_HEAD")
-    commit = git("rev-parse", "HEAD")
+def _check_url(url: str, allow_file: bool) -> None:
+    if not url.startswith("https://") and not (allow_file and url.startswith("file://")):
+        raise SourceError(f"only https:// repositories can be fetched, not {url.split(':', 1)[0]}://")
+
+
+def _git(cwd: Path, env: dict[str, str], *args: str) -> str:
+    done = subprocess.run(["git", *args], cwd=cwd, env=env, capture_output=True, text=True, timeout=GIT_TIMEOUT,
+                          check=False)
+    if done.returncode != 0:
+        raise SourceError(f"git {args[0]} failed: {_redact(done.stderr.strip())[-400:]}")
+    return done.stdout.strip()
+
+
+def git_fetch(dest: Path, url: str, ref: str, *, token: str | None = None, username: str = "x-access-token",
+              allow_file: bool = False) -> str:
+    """Check out `ref` (a commit SHA or a branch) of `url` into `dest`; return the commit SHA."""
+    _check_url(url, allow_file)
+    dest.mkdir(parents=True)
+    home = dest.parent / ".git-home"
+    home.mkdir(exist_ok=True)
+    env = _git_env(home, token, username, allow_file)
+    _git(dest, env, "init", "-q")
+    _git(dest, env, "fetch", "--depth=1", "--no-tags", "--no-recurse-submodules", "--quiet", url, ref)
+    _git(dest, env, "checkout", "-q", "--no-recurse-submodules", "FETCH_HEAD")
+    commit = _git(dest, env, "rev-parse", "HEAD")
     shutil.rmtree(dest / ".git")
     return commit
+
+
+def git_head(url: str, branch: str | None = None, *, token: str | None = None, username: str = "x-access-token",
+             allow_file: bool = False) -> tuple[str, str]:
+    """(branch, its head commit) on the remote, without fetching anything: `branch`, or the default branch."""
+    _check_url(url, allow_file)
+    with workspace() as home:
+        env = _git_env(home, token, username, allow_file)
+        if branch:
+            out = _git(home, env, "ls-remote", "--heads", url, f"refs/heads/{branch}")
+        else:
+            out = _git(home, env, "ls-remote", "--symref", url, "HEAD")
+    lines = out.splitlines()
+    if not branch:
+        symref = next((line for line in lines if line.startswith("ref: ")), "")
+        branch = symref.removeprefix("ref: ").split("\t", 1)[0].removeprefix("refs/heads/") or None
+    sha = next((line.split("\t", 1)[0] for line in lines if not line.startswith("ref: ") and "\t" in line), "")
+    if not branch or not re.fullmatch(r"[0-9a-f]{40}(?:[0-9a-f]{24})?", sha):
+        raise SourceError(f"{_redact(url)} has no branch {branch!r}" if branch else
+                          f"{_redact(url)} has no default branch (is the repository empty?)")
+    return branch, sha
 
 
 # --- zip ----------------------------------------------------------------------------
 
 def _entries(data: bytes) -> tuple[zipfile.ZipFile, list[zipfile.ZipInfo]]:
-    if len(data) > MAX_UPLOAD_BYTES:
-        raise SourceError(f"the archive is over {MAX_UPLOAD_BYTES // (1024 * 1024)} MB")
+    if len(data) > MAX_ARCHIVE_BYTES:
+        raise SourceError(f"the archive is over {MAX_ARCHIVE_BYTES // (1024 * 1024)} MB")
     try:
         archive = zipfile.ZipFile(io.BytesIO(data))
     except zipfile.BadZipFile:
@@ -143,28 +176,16 @@ def _entries(data: bytes) -> tuple[zipfile.ZipFile, list[zipfile.ZipInfo]]:
     return archive, infos
 
 
-def check_zip(data: bytes) -> int:
-    """Validate an upload without unpacking it; the number of files in it."""
-    _archive, infos = _entries(data)
-    files = sum(1 for i in infos if not i.is_dir())
-    if not files:
-        raise SourceError("the archive is empty")
-    return files
-
-
 def extract_zip(data: bytes, dest: Path) -> None:
-    """Unpack into `dest`, dropping a single top-level directory (as GitHub's zipballs have)."""
+    """Unpack into `dest`."""
     archive, infos = _entries(data)
-    names = [i.filename.replace("\\", "/") for i in infos if not i.is_dir()]
-    tops = {n.split("/", 1)[0] for n in names}
-    strip = f"{tops.pop()}/" if len(tops) == 1 and all("/" in n for n in names) else ""
     dest.mkdir(parents=True, exist_ok=True)
     root = dest.resolve()
     written = 0
     for info in infos:
         if info.is_dir():
             continue
-        rel = info.filename.replace("\\", "/").removeprefix(strip)
+        rel = info.filename.replace("\\", "/")
         target = (root / rel).resolve()
         if root not in target.parents:
             raise SourceError(f"{info.filename}: the path leaves the archive")
