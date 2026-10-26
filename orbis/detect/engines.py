@@ -3,7 +3,7 @@ The self-hosted engine layer: vLLM, SGLang, TGI and Triton deployed by the
 repository.
 
   images     Dockerfile FROM, compose and Kubernetes `image:`, Helm
-             `repository:` (the twin's markers: orbis.twin.iac_parse)
+             `repository:` (IMAGE_ENGINES)
   commands   `vllm serve MODEL`, `python -m vllm.entrypoints.openai.api_server
              --model`, `python -m sglang.launch_server --model-path`,
              `text-generation-launcher --model-id`, `tritonserver`, in
@@ -31,9 +31,16 @@ from orbis.detect.config import (
 from orbis.detect.files import RepoFiles
 from orbis.detect.model import Finding, Layer, Provider
 from orbis.detect.services import Services
-from orbis.twin.iac_parse import detect_serving_engine
 
 P = Provider
+# image names that mark an inference-serving container
+IMAGE_ENGINES = {
+    "vllm/vllm-openai": "vllm",
+    "lmsysorg/sglang": "sglang",
+    "nvcr.io/nvidia/tritonserver": "triton",
+    "nvcr.io/nvidia/tensorrt-llm": "tensorrt-llm",
+    "huggingface/text-generation-inference": "tgi",
+}
 ENGINE_BY_NAME = {"vllm": P.VLLM, "sglang": P.SGLANG, "tgi": P.TGI, "triton": P.TRITON, "tensorrt-llm": P.TRITON}
 COMMANDS = [  # (pattern over a command line, engine, the flag naming the model)
     (re.compile(r"\bvllm\s+serve\b"), P.VLLM, "--model"),
@@ -44,6 +51,11 @@ COMMANDS = [  # (pattern over a command line, engine, the flag naming the model)
 ]
 MODEL_ENV = {P.TGI: "MODEL_ID", P.VLLM: "MODEL", P.SGLANG: "MODEL_PATH"}
 MODEL_FLAG = {P.VLLM: "--model", P.SGLANG: "--model-path", P.TGI: "--model-id"}
+
+
+def detect_serving_engine(image: str | None) -> str | None:
+    """The serving engine an image name marks ("vllm", "tgi", ...), if any."""
+    return next((engine for marker, engine in IMAGE_ENGINES.items() if image and marker in image), None)
 
 
 def _command_model(tokens: list[str], engine: Provider, flag: str | None) -> str | None:
