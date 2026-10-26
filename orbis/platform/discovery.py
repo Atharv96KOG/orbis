@@ -1,28 +1,31 @@
 """
-Discovery: the Discovered stage (milestone M1). Repository access, detection,
-and the review loop that turns corrections into detector test cases.
+Discovery: the Discovered stage. The project's repositories are fetched and
+read; what the run finds is the System Graph and the model calls in it, and
+people review the calls.
 
-Access. A project's code comes from the read-only Orbis GitHub App
-(PUT /source/github) or, as a fallback, an uploaded zip (PUT /source/zip,
-checked and stored as-is). Starting Discovered pins its input: the default
-branch's head commit, or the upload's SHA-256.
+Access. A project's repositories are its sources (orbis.platform.sources):
+the read-only Orbis GitHub App, or an HTTPS git URL with a read-only token.
+Starting Discovered pins every source's input: the head commit of its default
+branch (or, for a project with one repository, the commit asked for).
 
 The run. The worker:
   1. makes a fresh private workspace
-  2. fetches exactly that commit, shallow, with a just-minted read-only token
-     (or unpacks the zip)
-  3. stores a snapshot of the scanned files as the run's source.zip
-  4. runs orbis.detect over it
+  2. fetches exactly each pinned commit, shallow, into a directory named after
+     the source, with a just-minted (or just-opened) read-only token
+  3. stores a snapshot of the files as the run's source.zip
+  4. runs orbis.detect over them, each repository its own service boundary
   5. records every finding as a Detection, and the full result as
      detections.json
-  6. reads the runtime evidence the run pinned (OTel traces, service-graph
+  6. builds the System Graph from the same files (orbis.platform.system_graph)
+     as graph.json
+  7. reads the runtime evidence the run pinned (OTel traces, service-graph
      metrics, DNS and egress logs, Terraform plan/state JSON, service aliases,
      a cost allocation: see orbis.platform.evidence), adds Terraform JSON
      findings as Detections, and reconciles code with traffic into
      runtime.json (orbis.runtime): in code but no traffic, traffic but no
      code, and frontier-calling services the cost allocation misses
-  7. removes the workspace
-Nothing from the repository is executed.
+  8. removes the workspace
+Nothing from a repository is executed.
 
 Review.
   - Confirm keeps a finding as it is.
@@ -31,31 +34,19 @@ Review.
 Every correction and addition is saved as a DetectorTestCase: the snapshot,
 file and line, what the detector said and what the person said.
 `python -m orbis.detect.eval --corrections` replays them.
-
-Local discovery (orbis-serve). discover_local() runs the same scan on a
-checkout on this machine, before the server starts. The run records the
-checkout's HEAD commit and its snapshot's SHA-256. If neither has changed
-since the current run (and Orbis hasn't either), that run is kept, so
-restarting the server doesn't mark later phases stale.
-
-Every installation token mint is audit-logged, in its own committed
-transaction, so the record survives whatever the job does next.
 """
 import hashlib
 import json
-import os
 import re
-import subprocess
 import uuid
 from collections.abc import Callable
 from pathlib import Path
 from typing import Annotated, Any
 
-from fastapi import Body, FastAPI, HTTPException, Request
+from fastapi import Body, FastAPI, HTTPException
 from pydantic import BaseModel, Field
 from sqlalchemy import select
 from sqlalchemy.orm import Session
-from starlette.concurrency import run_in_threadpool
 
 from orbis import runtime
 from orbis.detect import tfjson
@@ -65,14 +56,9 @@ from orbis.detect.model import Finding, Layer, Provider
 from orbis.detect.scan import scan
 from orbis.detect.services import Services
 from orbis.detect.usage import describe as describe_usage
-from orbis.platform import audit, evidence, stages
+from orbis.platform import evidence, sources, stages, system_graph
 from orbis.platform.db import make_engine, session_factory, utcnow
-from orbis.platform.github_app import (
-    REPOSITORY,
-    GitHubApp,
-    GitHubAppError,
-    InstallationToken,
-)
+from orbis.platform.github_app import GitHubAppError
 from orbis.platform.models import (
     CorrectionAction,
     Detection,
@@ -81,7 +67,6 @@ from orbis.platform.models import (
     EvidenceKind,
     Project,
     RepoSource,
-    SourceKind,
     Stage,
     StageRun,
     User,
@@ -89,14 +74,9 @@ from orbis.platform.models import (
 from orbis.platform.objectstore import ObjectStore, object_store, run_key
 from orbis.platform.provenance import Method, Tier, Value
 from orbis.platform.settings import Settings
-from orbis.platform.version import code_version
 from orbis.platform.workspace import (
-    MAX_UPLOAD_BYTES,
     SourceError,
-    _redact,
-    check_zip,
     extract_zip,
-    git_fetch,
     snapshot,
     snapshot_files,
     snapshot_text,
@@ -110,149 +90,81 @@ RUNTIME = "runtime.json"
 RUNTIME_KINDS = (EvidenceKind.OTEL_TRACES, EvidenceKind.SERVICE_GRAPH, EvidenceKind.DNS_LOGS, EvidenceKind.EGRESS_LOGS,
                  EvidenceKind.TERRAFORM_JSON, EvidenceKind.SERVICE_ALIASES, EvidenceKind.COST_ALLOCATION)
 
-_config: dict[str, Any] = {"github_app": None, "semgrep": "semgrep", "scan_dir": None, "allow_file_urls": False}
+PIN = re.compile(r"^repo:([0-9a-f-]{36})@([0-9a-f]{40}(?:[0-9a-f]{24})?)$")  # a run's pinned source commit
+
+_config: dict[str, Any] = {"semgrep": "semgrep", "scan_dir": None}
 
 
-def configure(settings: Settings, *, github_app: GitHubApp | None = None, allow_file_urls: bool = False) -> None:
-    """Set what discovery runs with: the GitHub App (if configured), Semgrep, where workspaces go."""
-    _config.update(github_app=github_app or GitHubApp.from_settings(settings), semgrep=settings.semgrep,
-                   scan_dir=settings.scan_dir, allow_file_urls=allow_file_urls)
-
-
-def _app() -> GitHubApp:
-    if _config["github_app"] is None:
-        raise GitHubAppError("the Orbis GitHub App isn't configured: set ORBIS_GITHUB_APP_ID and "
-                             "ORBIS_GITHUB_APP_PRIVATE_KEY_FILE")
-    return _config["github_app"]
-
-
-def _mint(session: Session, project: Project, installation_id: int, repository: str, *, actor: str,
-          purpose: str) -> InstallationToken:
-    """An installation token, audit-logged in a transaction of its own (committed whatever happens next)."""
-    token = _app().installation_token(installation_id, repository)
-    with Session(session.get_bind()) as log:
-        audit.record(log, actor=actor, action="github_app.installation_token", org_id=project.org_id,
-                     target_type="project", target_id=project.id,
-                     detail={"installation_id": installation_id, "repository": repository, "purpose": purpose,
-                             "permissions": token.permissions})
-        log.commit()
-    return token
-
-
-# --- sources ------------------------------------------------------------------------
-
-def source_of(session: Session, project_id: uuid.UUID) -> RepoSource | None:
-    return session.scalars(select(RepoSource).where(RepoSource.project_id == project_id)).first()
-
-
-def _upsert_source(session: Session, project: Project, created_by: uuid.UUID | None, **fields) -> RepoSource:
-    source = source_of(session, project.id) or RepoSource(id=uuid.uuid4(), project_id=project.id)
-    empty = {"github_installation_id": None, "github_repository": None, "default_branch": None,
-             "upload_key": None, "upload_sha256": None, "upload_size": None}
-    for key, value in (empty | fields).items():
-        setattr(source, key, value)
-    source.created_by, source.updated_at = created_by, utcnow()
-    session.add(source)
-    return source
-
-
-def connect_github(session: Session, project: Project, installation_id: int, repository: str, *,
-                   actor: str, created_by: uuid.UUID | None = None) -> RepoSource:
-    app = _app()
-    app.check_installation(installation_id)
-    token = _mint(session, project, installation_id, repository, actor=actor, purpose="connect the repository")
-    repo = app.repository(token, repository)
-    source = _upsert_source(session, project, created_by, kind=SourceKind.GITHUB, github_installation_id=installation_id,
-                            github_repository=repo.full_name, default_branch=repo.default_branch)
-    audit.record(session, actor=actor, action="repo_source.connect", org_id=project.org_id, target_type="project",
-                 target_id=project.id, detail={"kind": "github", "repository": repo.full_name})
-    return source
-
-
-def upload_zip(session: Session, store: ObjectStore, project: Project, data: bytes, *, actor: str,
-               created_by: uuid.UUID | None = None) -> RepoSource:
-    files = check_zip(data)
-    digest = hashlib.sha256(data).hexdigest()
-    key = f"projects/{project.id}/uploads/{digest}.zip"
-    if not store.exists(key):
-        store.put(key, data)
-    source = _upsert_source(session, project, created_by, kind=SourceKind.ZIP, upload_key=key, upload_sha256=digest,
-                            upload_size=len(data))
-    audit.record(session, actor=actor, action="repo_source.connect", org_id=project.org_id, target_type="project",
-                 target_id=project.id, detail={"kind": "zip", "sha256": digest, "size": len(data), "files": files})
-    return source
-
-
-def source_json(source: RepoSource) -> dict[str, Any]:
-    out: dict[str, Any] = {"kind": source.kind.value, "updated_at": source.updated_at.isoformat()}
-    if source.kind is SourceKind.GITHUB:
-        out |= {"repository": source.github_repository, "installation_id": source.github_installation_id,
-                "default_branch": source.default_branch}
-    else:
-        out |= {"sha256": source.upload_sha256, "size": source.upload_size}
-    return out
+def configure(settings: Settings) -> None:
+    """Set what discovery runs with: Semgrep, and where workspaces go. Sources are configured on their own."""
+    _config.update(semgrep=settings.semgrep, scan_dir=settings.scan_dir)
 
 
 # --- the Discovered stage -----------------------------------------------------------
 
 @stages.preparer(Stage.DISCOVERED)
 def _prepare(session: Session, project: Project, commit_sha: str | None, params: dict) -> tuple[str | None, list[str]]:
-    source = source_of(session, project.id)
-    if source is None:
-        raise stages.StageNotReady("Connect a GitHub repository or upload a zip before running Discovered")
-    pinned = evidence.pin(session, project.id, RUNTIME_KINDS)
-    if source.kind is SourceKind.ZIP:
-        if commit_sha:
-            raise stages.StageNotReady("an uploaded zip has no commits; start Discovered without one")
-        return None, [f"upload:{source.upload_sha256}", *pinned]
-    if commit_sha is None:
+    repos = sources.sources_of(session, project.id)
+    if not repos:
+        raise stages.StageNotReady("Connect a repository before running Discovered")
+    if commit_sha and len(repos) > 1:
+        raise stages.StageNotReady("this project has several repositories: start Discovered without a commit, and "
+                                   "it scans the head of each one's default branch")
+    pins = []
+    for source in repos:
         try:
-            token = _mint(session, project, source.github_installation_id, source.github_repository,
-                          actor="system", purpose="resolve the commit to scan")
-            commit_sha = _app().head_commit(token, source.github_repository, source.default_branch)
-        except GitHubAppError as e:
-            raise stages.StageNotReady(f"GitHub: {e}") from None
-    return commit_sha, pinned
+            commit = commit_sha or sources.head(session, project, source, actor="system")
+        except (GitHubAppError, SourceError, sources.AccessError) as e:
+            raise stages.StageNotReady(f"{source.name}: {e}") from None
+        pins.append(f"repo:{source.id}@{commit.lower()}")
+    pinned = evidence.pin(session, project.id, RUNTIME_KINDS)
+    return (pins[0].rsplit("@", 1)[1] if len(pins) == 1 else None), [*pins, *pinned]
+
+
+def pinned_sources(session: Session, project: Project, run: StageRun) -> list[tuple[RepoSource, str]]:
+    """(source, commit) for every repository a run pinned."""
+    out = []
+    for snapshot_id in run.snapshot_ids:
+        m = PIN.match(snapshot_id)
+        if not m:
+            continue
+        source = session.get(RepoSource, uuid.UUID(m.group(1)))
+        if source is None or source.project_id != project.id:
+            raise SourceError("a repository this run pinned was disconnected; start Discovered again")
+        out.append((source, m.group(2)))
+    return out
 
 
 @stages.executor(Stage.DISCOVERED)
 def _discover(ctx: stages.StageContext) -> stages.StageResult:
     run, project = ctx.run, ctx.project
-    source = source_of(ctx.session, project.id)
-    if source is None:
-        raise SourceError("the project's repository source was removed")
     if ctx.store is None:
         raise SourceError("discovery needs an object store")
+    pins = pinned_sources(ctx.session, project, run)
+    if not pins:
+        raise SourceError("this run pinned no repository")
     with workspace(_config["scan_dir"]) as root:
         src = root / "src"
-        if source.kind is SourceKind.GITHUB:
-            token = _mint(ctx.session, project, source.github_installation_id, source.github_repository,
-                          actor=f"worker:{ctx.job.worker_id}", purpose=f"clone for run {run.id}")
-            repo = _app().repository(token, source.github_repository)
-            commit = git_fetch(src, repo.clone_url, run.commit_sha, token=token.token,
-                               allow_file=_config["allow_file_urls"])
-            if commit != run.commit_sha:
-                raise SourceError(f"fetched {commit}, not the run's commit {run.commit_sha}")
-            repo_name = repo.full_name.rsplit("/", 1)[-1]
-        else:
-            data = ctx.store.get(source.upload_key)
-            if f"upload:{hashlib.sha256(data).hexdigest()}" not in run.snapshot_ids:
-                raise SourceError("the upload changed after this run started")
-            extract_zip(data, src)
-            repo_name = project.name
-        artifacts, headline = _scan_and_record(ctx.session, ctx.store, project, run, src, repo_name, ctx.job.event)
+        src.mkdir()
+        for source, commit in pins:
+            ctx.job.event(f"fetching {source.name} at {commit[:12]}")
+            sources.fetch(ctx.session, project, source, commit, src / source.name,
+                          actor=f"worker:{ctx.job.worker_id}")
+        repositories = {source.name: source.url for source, _ in pins}
+        artifacts, headline = _scan_and_record(ctx.session, ctx.store, project, run, src, repositories, ctx.job.event)
     return stages.StageResult(artifacts=artifacts, headline=headline)
 
 
 def _scan_and_record(session: Session, store: ObjectStore, project: Project, run: StageRun, src: Path,
-                     repo_name: str, note: Callable[..., None]) -> tuple[list[str], dict[str, Value]]:
-    """Snapshot `src`, scan it, read the run's runtime evidence, and record what was found: (artifacts, headline)."""
+                     repositories: dict[str, str | None], note: Callable[..., None]) -> tuple[list[str], dict[str, Value]]:
+    """Snapshot `src` (one directory per repository), scan it, map it, read the run's runtime evidence, and record
+    what was found: (artifacts, headline)."""
     archive, digest = snapshot(src)
     snapshot_key = run_key(project.id, run.id, SNAPSHOT)
     store.put(snapshot_key, archive)
     note(f"snapshot of {len(snapshot_files(archive))} files", sha256=digest)
 
-    result = scan(src, repo_name=repo_name, semgrep_binary=_config["semgrep"])
+    result = scan(src, repo_name=project.name, semgrep_binary=_config["semgrep"], repositories=repositories)
     detections_key = run_key(project.id, run.id, DETECTIONS)
     store.put(detections_key, json.dumps(
         result.to_dict() | {"commit_sha": run.commit_sha, "snapshot_sha256": digest}, indent=2).encode())
@@ -287,7 +199,17 @@ def _scan_and_record(session: Session, store: ObjectStore, project: Project, run
     if found["runtime_evidence"]:
         note(f"runtime evidence: {summary['matched']} matched, {summary['traffic_no_code']} traffic without code, "
              f"{summary['in_code_no_traffic']} in code without traffic")
-    return [snapshot_key, detections_key, runtime_key], _runtime_headline(summary)
+
+    graph = system_graph.build(src, repositories)
+    graph_key = run_key(project.id, run.id, system_graph.GRAPH)
+    store.put(graph_key, json.dumps(graph, indent=2).encode())
+    counts = system_graph.headline_counts(graph)
+    note(f"System Graph: {counts['entities']} entities, {counts['relationships']} relationships "
+         f"({graph['summary']['status'].lower()})", failed=graph["summary"]["failed_connectors"])
+    headline = _runtime_headline(summary) | {
+        "graph_entities": Value(counts["entities"], "entities", "orbis.connect", utcnow(), Method.MEASURED,
+                                Tier.T1_PROFILED)}
+    return [snapshot_key, detections_key, runtime_key, graph_key], headline
 
 
 def _terraform_evidence(files: list[tuple[str, bytes]]) -> tuple[list[Finding], list[str]]:
@@ -318,60 +240,6 @@ def _runtime_headline(summary: dict[str, Any]) -> dict[str, Value]:
     if summary["unallocated_frontier_services"] is not None:
         headline["unallocated_frontier_services"] = count(summary["unallocated_frontier_services"])
     return headline
-
-
-# --- local discovery (orbis-serve) ------------------------------------------------------
-
-def _git_head(root: Path) -> str | None:
-    """The checkout's HEAD commit, if it's a git checkout (read with git, nothing of the repo's run)."""
-    env = {"PATH": os.environ.get("PATH", "/usr/bin:/bin"), "HOME": str(root), "GIT_CONFIG_NOSYSTEM": "1",
-           "GIT_CONFIG_GLOBAL": os.devnull, "GIT_TERMINAL_PROMPT": "0", "LANG": "C"}
-    try:
-        done = subprocess.run(["git", "-c", "core.fsmonitor=false", "-C", str(root), "rev-parse", "HEAD"],
-                              capture_output=True, text=True, timeout=10, env=env, check=False)
-    except (OSError, subprocess.SubprocessError):
-        return None
-    sha = done.stdout.strip()
-    return sha if done.returncode == 0 and re.fullmatch(r"[0-9a-f]{40}(?:[0-9a-f]{24})?", sha) else None
-
-
-def discover_local(session: Session, store: ObjectStore, project: Project, root: Path, *, user: User,
-                   repo_name: str, note: Callable[..., None] = lambda *a, **k: None) -> tuple[StageRun, bool]:
-    """Run Discovered on a local checkout, now. (the run, True if the current run was kept as it is)
-
-    The checkout is snapshotted and the snapshot scanned in a fresh workspace, exactly as for a clone. A failure
-    is recorded on the run (status failed) rather than raised. Commits as it goes, so the run's progress is
-    visible to the server.
-    """
-    root = Path(root).resolve()
-    archive, digest = snapshot(root)
-    snapshot_id, commit = f"local:{digest}", _git_head(root)
-    pinned = evidence.pin(session, project.id, RUNTIME_KINDS)
-    current = stages.current_run(session, project.id, Stage.DISCOVERED)
-    if current and snapshot_id in current.snapshot_ids and current.commit_sha == commit \
-            and current.code_version == code_version() \
-            and {s for s in current.snapshot_ids if s.startswith(evidence.PREFIX)} == set(pinned):
-        return current, True
-    leftover = stages.active_run(session, project.id, Stage.DISCOVERED)
-    if leftover:  # an inline run whose server stopped mid-scan
-        stages.fail_run(session, leftover, "interrupted: the server stopped before this discovery finished")
-        session.commit()
-    run = stages.start_run(session, project, Stage.DISCOVERED, commit_sha=commit,
-                           snapshot_ids=[snapshot_id, *pinned], created_by=user.id, inline=True)
-    stages.mark_running(run)
-    session.commit()
-    try:
-        with workspace(_config["scan_dir"]) as scratch:
-            src = scratch / "src"
-            extract_zip(archive, src)
-            artifacts, headline = _scan_and_record(session, store, project, run, src, repo_name, note)
-        stages.complete_run(session, run, artifacts=artifacts, headline=headline)
-    except Exception as e:  # noqa: BLE001 -- any failure is the run's outcome, reported on the phases page
-        session.rollback()
-        run = session.get(StageRun, run.id)
-        stages.fail_run(session, run, _redact(f"{type(e).__name__}: {e}"))
-    session.commit()
-    return run, False
 
 
 # --- review -------------------------------------------------------------------------
@@ -451,10 +319,8 @@ def add(session: Session, store: ObjectStore, project: Project, user: User, *, f
     provider = Provider(provider).value
     if service is None:
         names = snapshot_files(data)
-        source = source_of(session, project.id)
-        repo_name = (source.github_repository or "").rsplit("/", 1)[-1] if source and source.github_repository \
-            else project.name
-        service = Services(RepoFiles(Path("."), names), repo_name).of(file)
+        repositories = {s.name for s, _ in pinned_sources(session, project, run)}
+        service = Services(RepoFiles(Path("."), names), project.name, roots=repositories).of(file)
     detection = Detection(
         id=uuid.uuid4(), project_id=project.id, stage_run_id=run.id, layer=layer, file=file, line=line,
         provider=provider, model=model, service=service, evidence=["added by a person"], confidence=1.0,
@@ -522,11 +388,6 @@ def correction_cases(workdir: Path, settings: Settings | None = None) -> list[Co
 
 # --- the API --------------------------------------------------------------------------
 
-class GitHubSourceIn(BaseModel):
-    installation_id: int = Field(gt=0)
-    repository: str = Field(pattern=REPOSITORY.pattern)
-
-
 class CorrectionIn(BaseModel):
     reject: bool = False
     provider: Provider | None = None
@@ -551,55 +412,12 @@ class NoteIn(BaseModel):
 
 def register_routes(app: FastAPI, *, DB, CurrentUser, own_project, store: ObjectStore) -> None:
     """Add the discovery API to the platform app; DB, CurrentUser and own_project are its dependencies."""
-    from orbis.platform.audit import user_actor
 
     def own_detection(session: Session, project: Project, detection_id: uuid.UUID) -> Detection:
         detection = session.get(Detection, detection_id)
         if detection is None or detection.project_id != project.id:
             raise HTTPException(404, "No such detection")
         return detection
-
-    @app.put("/api/projects/{project_id}/source/github")
-    def put_github_source(project_id: uuid.UUID, body: GitHubSourceIn, user: CurrentUser, session: DB):
-        project = own_project(session, user, project_id)
-        try:
-            source = connect_github(session, project, body.installation_id, body.repository,
-                                    actor=user_actor(user.id), created_by=user.id)
-        except GitHubAppError as e:
-            raise HTTPException(503 if "isn't configured" in str(e) else 422, str(e)) from None
-        session.commit()
-        return source_json(source)
-
-    @app.put("/api/projects/{project_id}/source/zip")
-    async def put_zip_source(project_id: uuid.UUID, request: Request, user: CurrentUser, session: DB):
-        declared = request.headers.get("content-length")
-        if declared and declared.isdigit() and int(declared) > MAX_UPLOAD_BYTES:
-            raise HTTPException(413, f"Uploads are limited to {MAX_UPLOAD_BYTES // (1024 * 1024)} MB")
-        chunks, size = [], 0
-        async for chunk in request.stream():
-            size += len(chunk)
-            if size > MAX_UPLOAD_BYTES:
-                raise HTTPException(413, f"Uploads are limited to {MAX_UPLOAD_BYTES // (1024 * 1024)} MB")
-            chunks.append(chunk)
-
-        def save():
-            project = own_project(session, user, project_id)
-            try:
-                source = upload_zip(session, store, project, b"".join(chunks), actor=user_actor(user.id),
-                                    created_by=user.id)
-            except SourceError as e:
-                raise HTTPException(422, str(e)) from None
-            session.commit()
-            return source_json(source)
-
-        return await run_in_threadpool(save)
-
-    @app.get("/api/projects/{project_id}/source")
-    def get_source(project_id: uuid.UUID, user: CurrentUser, session: DB):
-        source = source_of(session, own_project(session, user, project_id).id)
-        if source is None:
-            raise HTTPException(404, "No repository connected yet")
-        return source_json(source)
 
     @app.get("/api/projects/{project_id}/detections")
     def list_detections(project_id: uuid.UUID, user: CurrentUser, session: DB, run_id: uuid.UUID | None = None):
