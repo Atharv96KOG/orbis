@@ -18,13 +18,12 @@ Platform configuration, read from the environment.
                          OAuth yet; off: sign-in disabled; local: no sign-in at all,
                          every request is the one local user (orbis-serve, bound to
                          127.0.0.1 only).
-  ORBIS_GRAPH_DIR        an orbis-connect output directory: / shows its identity graph.
-  ORBIS_PROJECT          the project the local server is for (orbis-serve sets it).
   ORBIS_CODE_VERSION     the deployed build (image tag or git SHA) recorded on every
                          stage run; default: package version + git commit.
 
-Repository access and scanning (M1):
-  ORBIS_GITHUB_APP_ID               the Orbis GitHub App's ID
+Repository access and Discovery (orbis.platform.sources, orbis.platform.discovery):
+  ORBIS_GITHUB_APP_ID               the Orbis GitHub App's ID; unset: repositories are connected with an access
+                                    token instead (stored sealed, so ORBIS_CREDENTIAL_KEYS is needed)
   ORBIS_GITHUB_APP_PRIVATE_KEY_FILE its private key (PEM), as a file: an env var would be
                                     inherited by every child process, git and Semgrep included
   ORBIS_GITHUB_API_URL              default https://api.github.com (GitHub Enterprise: its /api/v3)
@@ -86,8 +85,6 @@ class Settings:
     github_api_url: str = "https://api.github.com"
     semgrep: str = "semgrep"
     scan_dir: str | None = None
-    graph_dir: str | None = None
-    project: str | None = None
     vidur_dir: str | None = None
     vidur_python: str | None = None
     llmservingsim_dir: str | None = None
@@ -124,8 +121,6 @@ class Settings:
             github_api_url=env.get("ORBIS_GITHUB_API_URL") or defaults["github_api_url"].default,
             semgrep=env.get("ORBIS_SEMGREP") or "semgrep",
             scan_dir=env.get("ORBIS_SCAN_DIR") or None,
-            graph_dir=env.get("ORBIS_GRAPH_DIR") or None,
-            project=env.get("ORBIS_PROJECT") or None,
             vidur_dir=env.get("ORBIS_VIDUR_DIR") or None,
             vidur_python=env.get("ORBIS_VIDUR_PYTHON") or None,
             llmservingsim_dir=env.get("ORBIS_LLMSERVINGSIM_DIR") or None,
