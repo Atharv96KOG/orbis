@@ -1,12 +1,19 @@
 # Orbis connect
 
-Collects what AWS, Terraform, GitHub and the Orbis twin each know about your
-infrastructure, resolves the overlap into one graph — one entity per real
+Collects what AWS, Terraform, GitHub and a repository's own files each know
+about a system, resolves the overlap into one graph — one entity per real
 resource, carrying every identity it's known by — validates it, and writes it
 out. Everything is read-only.
 
+It's two things:
+- the graph library the Orbis platform's Discovery builds the System Graph
+  with (the repository and Terraform connectors over the repositories it
+  fetched: `orbis/platform/system_graph.py`), and
+- `orbis-connect`, a command that runs any of the connectors, including the
+  live AWS and GitHub ones, from a config file and writes the graph to disk.
+
 ```
-connectors (aws, terraform, github, twin)  ->  observations
+connectors (aws, terraform, github, repository)  ->  observations
   -> identity resolution     which observations are the same thing       identity.py
   -> relationship resolution edges onto canonical IDs                    relationships.py
   -> validation + graph      no dangling edges, duplicate IDs, bad types validate.py, graph.py
@@ -15,14 +22,13 @@ connectors (aws, terraform, github, twin)  ->  observations
 ## Install and try it
 
 ```bash
-pip install -e ".[dev]"          # installs the `orbis-connect` command (or: pip install -r requirements.txt
-                                 # and run ./orbis-connect from the repo root)
+pip install -e ".[dev]"          # installs the `orbis-connect` command (or run ./orbis-connect from the repo root)
 orbis-connect --config orbis-connect.example.yaml --dry-run
 orbis-connect --config orbis-connect.example.yaml
 ```
 
-The example config runs the Terraform connector on the test fixture and the
-twin connector on `demo/sample_repo` — no credentials needed.
+The example config runs the Terraform and repository connectors on test
+fixtures — no credentials needed.
 
 ## Configuration
 
@@ -62,14 +68,14 @@ connectors:
     include_codeowners: false # optional
     api_url: https://github.example.com/api/v3   # optional, GitHub Enterprise Server
 
-  twin:
-    root: ../web              # required: a local checkout to analyse statically
+  repository:
+    root: ../web              # required: a checkout, read statically
     repository_url: https://github.com/your-org/web   # optional; links it to the GitHub repo entity
 ```
 
 How the sources connect: identity resolution merges entities that share an
 ARN or provider ID, so a Terraform resource whose state has an ARN is the same
-entity AWS describes. A twin service whose image is an ECR URI, directly or via
+entity AWS describes. A workload whose image is an ECR URI, directly or via
 a kustomization's `images:` override, is DEPLOYED_FROM that ECR repository
 (by ARN). And a relationship that names an ARN or cloud ID its own connector
 didn't observe still resolves to the one entity that has it. So when AWS was
@@ -79,7 +85,7 @@ subnet.
 | Flag | |
 |---|---|
 | `--config PATH` | required |
-| `--connector aws\|terraform\|github\|twin\|all` | default `all` = every connector enabled in the config; naming a disabled one is an error |
+| `--connector aws\|terraform\|github\|repository\|all` | default `all` = every connector enabled in the config; naming a disabled one is an error |
 | `--output DIR` | overrides the config's `output` |
 | `--incremental` | reuse the previous run's observations for enabled connectors not run this time — `--connector aws --incremental` refreshes AWS and rebuilds the whole graph |
 | `--verbose` | debug logging (Orbis only — botocore stays at WARNING, since its debug logs include signed request headers) |
@@ -209,7 +215,7 @@ cp orbis-connect.example.yaml orbis-connect.yaml
 #   aws.enabled: true, your regions, and accounts: if you scan more than one
 #   terraform.root: your Terraform root (and state: if it's remote)
 #   github.enabled: true and github.owner: your org
-#   twin.root: a local checkout, and repository_url: to link it to GitHub
+#   repository.root: a checkout, and repository_url: to link it to GitHub
 
 export AWS_PROFILE=orbis-readonly        # a profile whose role has the policy above
 aws sso login --profile orbis-readonly   # only if it's an SSO profile
@@ -233,7 +239,7 @@ the pulled file out of git and delete it afterwards.
 ## Output
 
 ```
-<output>/observations/{aws,terraform,github,twin}.json  raw observations, per connector
+<output>/observations/{aws,terraform,github,repository}.json  raw observations, per connector
 <output>/graph/system_graph.json                         networkx node-link graph + {complete, failed_connectors}
 <output>/graph/entities.json                             canonical entities
 <output>/graph/relationships.json                        relationships
@@ -296,10 +302,16 @@ existed): `python3 -m orbis.connect.explorer <output-dir>`. Without data the
 page offers to open a `graph/system_graph.json`.
 
 Served by the Orbis app (`./orbis-serve`, see `orbis/platform/README.md`), the
-same explorer is the whole UI at http://127.0.0.1:8008.
+same explorer is the whole UI at http://127.0.0.1:8008, showing the project's
+System Graph as its Discovered run mapped it.
 - It leads with inference: the model calls Discovery found are overlaid on the
-  graph, in the orb's color.
-- It gains a **Phases** view beside Graph and List.
+  graph, in the orb's color. Infrastructure mapped from Terraform has its own
+  view, module by module.
+- It gains a **Phases** view beside Graph and List, where repositories are
+  connected and Discovery and the phases after it run.
+
+The script is the files in `ui/js`, concatenated in order into one closure by
+`explorer.py` (no build step), so both pages stay a single self-contained file.
 
 The standalone file has neither and still works offline.
 
@@ -310,7 +322,7 @@ The standalone file has neither and still works offline.
 | aws | account, regions, (organization); VPCs, subnets, route tables, internet/NAT gateways, security groups, EC2 instances; EKS clusters and node groups; ALB/NLB and target groups; RDS instances and clusters; Lambda; SQS; SNS; DynamoDB; ECR; S3; Route53 zones and records; IAM roles, users, instance profiles | structural only, each with the API field that proves it: containment (account → region → VPC → subnet → instance, …), security groups, IAM roles and instance profiles, ALB → target group → targets, Lambda event sources, SNS → SQS, SQS → dead-letter queue, Route53 alias → load balancer |
 | terraform | modules, resources, data sources (config + state) | declared `REFERENCES` between blocks |
 | github | org/user, repos, workflows, deploy targets, CODEOWNERS | org/repo/workflow containment; `DEPLOYED_TO` only for explicit targets; reusable-workflow `CALLS`; `OWNED_BY` |
-| twin | services from Dockerfile/compose/Kubernetes, code modules (the twin's static analysis) | `DEPENDS_ON`, `RUNS`, repository `CONTAINS` |
+| repository | repositories; components (directories with a build or package marker); compose services and Kubernetes Deployments, StatefulSets, DaemonSets, Jobs and CronJobs; ECR image repositories | repository `CONTAINS`; workload `DEPENDS_ON` workload (compose `depends_on`, or an env URL whose host is that workload or a Service selecting it), `RUNS` component (compose `build:`), `DEPLOYED_FROM` image repository. Each cites file:line; an ambiguous name links nothing |
 
 Secret-bearing fields are never copied: EKS certificate data, RDS master
 users and endpoints, Lambda environment variables, SNS HTTP/email endpoints,
