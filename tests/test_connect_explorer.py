@@ -76,5 +76,10 @@ def test_rebuilding_needs_an_output_directory(tmp_path, capsys):
 
 
 @pytest.mark.skipif(shutil.which("node") is None, reason="node is not installed")
-def test_the_script_parses():
-    subprocess.run(["node", "--check", str(explorer.UI / "explorer.js")], check=True, capture_output=True)
+def test_the_script_parses(tmp_path):
+    """The assembled script (every ui/js file in one closure) parses, and so does each file on its own."""
+    assembled = tmp_path / "explorer.js"
+    assembled.write_text(explorer.script())
+    for path in [assembled, *sorted((explorer.UI / "js").glob("*.js"))]:
+        done = subprocess.run(["node", "--check", str(path)], capture_output=True, text=True, check=False)
+        assert done.returncode == 0, f"{path.name}: {done.stderr}"

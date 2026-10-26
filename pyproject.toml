@@ -39,7 +39,7 @@ orbis-serve = "orbis.serve:main"
 include = ["orbis*"]
 
 [tool.setuptools.package-data]
-"orbis.connect" = ["ui/*.html", "ui/*.css", "ui/*.js", "ui/fonts/*"]
+"orbis.connect" = ["ui/*.html", "ui/*.css", "ui/js/*.js", "ui/fonts/*"]
 "orbis.platform" = ["migrations/*.py", "migrations/*.mako", "migrations/versions/*.py"]
 "orbis.detect" = ["rules/*.yaml", "rules/VERSION"]
 "orbis.catalog" = ["seed/*.json", "reference/*.json"]
