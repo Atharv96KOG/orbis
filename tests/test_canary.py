@@ -280,8 +280,7 @@ def test_decision_agreement_compares_the_predicted_and_measured_slo_verdicts():
 def test_only_the_canary_calibration_code_may_assign_the_calibrated_tier():
     """Reading the tier is fine anywhere (`tier is Tier.T2_CALIBRATED`, `earned == Tier.T2_CALIBRATED.value`); giving it to a
     number is not. Outside orbis/canary/calibrate.py, any other mention is a way to make a T2."""
-    allowed_files = {"orbis/platform/provenance.py", "orbis/canary/calibrate.py", "orbis/decision/confidence.py",
-                     "orbis/fingerprint/fit.py"}  # the last two are the retired prototype (NEXT_STEPS: to be deleted)
+    allowed_files = {"orbis/platform/provenance.py", "orbis/canary/calibrate.py"}
     comparison = re.compile(r"(?:\bis|==|!=)\s+Tier\.T2_CALIBRATED(?:\.value)?")
     root = Path(__file__).resolve().parent.parent
     offenders = []

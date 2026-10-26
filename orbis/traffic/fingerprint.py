@@ -14,7 +14,7 @@ Which source answers which question:
   shape       per-request records: gateway logs, else OTel GenAI spans (never
               both for one model, so the same request isn't counted twice).
               Arrival shape, peak, token sizes, latency.
-  gaps        the published archetype priors in orbis.fingerprint.archetypes,
+  gaps        the published archetype priors in orbis.traffic.priors,
               labeled as priors (method prior, tier T0).
 
 A route is (provider, normalized model, service). An export has no service, so
@@ -48,9 +48,9 @@ import numpy as np
 from orbis.catalog.names import normalize_model
 from orbis.detect.model import FRONTIER, Provider
 from orbis.detect.usage import merge as merge_usage
-from orbis.fingerprint.archetypes import ARCHETYPES, Archetype
 from orbis.platform.provenance import TIER_RANK, Method, Tier, Value
 from orbis.traffic import fit
+from orbis.traffic.priors import ARCHETYPES, Archetype
 from orbis.traffic.records import RequestRecord, UsageBucket
 from orbis.traffic.types import RouteFingerprint
 

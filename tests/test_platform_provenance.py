@@ -1,5 +1,4 @@
 """Tests for orbis.platform.provenance -- the Value type and its rules."""
-import inspect
 import math
 import uuid
 from datetime import UTC, datetime, timedelta, timezone
@@ -8,7 +7,6 @@ import pytest
 from platform_fixtures import new_project, sessions  # noqa: F401 -- fixtures
 from sqlalchemy.exc import StatementError
 
-from orbis.decision import confidence
 from orbis.platform.models import RunStatus, Stage, StageRun
 from orbis.platform.provenance import Method, ProvenanceError, Tier, Value, derive
 
@@ -59,11 +57,6 @@ def test_a_value_round_trips_through_its_dict():
 def test_values_are_immutable():
     with pytest.raises(AttributeError):
         value().amount = 2.0
-
-
-def test_the_tiers_are_the_ones_decision_confidence_assigns():
-    source = inspect.getsource(confidence)
-    assert all(f'"{t.value}"' in source for t in Tier)
 
 
 def test_a_stored_headline_refuses_a_bare_number(sessions):  # noqa: F811
