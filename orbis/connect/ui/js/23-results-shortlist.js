@@ -456,7 +456,7 @@
           el("span", { class: "num option-cost", text: cost.p10 === cost.p90 ? usd(cost.p50) : range(cost) }),
           el("span", { class: "option-per", text: "per month" }),
           s ? el("span", { class: `num option-saving ${s.p10 > 0 ? "good" : s.p90 <= 0 ? "bad" : "mixed"}`,
-            title: "Share of the 2,000 simulated scenarios (prices, traffic, utilization drawn from their ranges) in which this option costs less than today's API",
+            title: "Share of the simulated months (prices, traffic, utilization drawn from their ranges) in which this option costs less than today's API",
             text: s.p90 <= 0 ? `${usd(-s.p50)} more than today` : `saves ${usd(s.p50)} · ${savedIn(c.cheaper_than_api_probability)}` }) : null),
         lockBtn),
       el("div", { class: "option-foot" },

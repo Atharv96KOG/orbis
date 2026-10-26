@@ -63,32 +63,31 @@
         tip: `${name(r)}: typical ${fmt(Math.round(r.input_tokens.p50))} prompt tokens, largest 5% above ${fmt(Math.round(r.input_tokens.p95))}` }))), 3));
   }
 
-  // ---- Phase 3: the breakeven gate, read as the money leaking out of the bill
+  // ---- Phase 3: the breakeven gate: what the same traffic would cost elsewhere
 
   function pvBreakeven(bundle) {
     const roi = bundle.roi && bundle.roi.roi;
-    if (!roi) return pvEmpty("Run ROI-assessed to see what your AI bill is really costing you.");
+    if (!roi) return pvEmpty("Run ROI-assessed to compare your API bill with what the same traffic costs elsewhere.");
     const priced = roi.routes.filter((r) => r.api_cost_usd_per_month);
     const spend = roi.totals.api_usd_per_month_p50 || priced.reduce((a, r) => a + r.api_cost_usd_per_month.p50, 0);
     const save = (r, q = "p50") => Math.max(0, ((r.savings_usd_per_month || {})[q]) || 0);
-    const leak = roi.totals.saving_usd_per_month_p50 != null ? Math.max(0, roi.totals.saving_usd_per_month_p50) : priced.reduce((a, r) => a + save(r), 0);
-    const leakLo = priced.reduce((a, r) => a + save(r, "p10"), 0), leakHi = priced.reduce((a, r) => a + save(r, "p90"), 0);
-    const leaking = priced.filter((r) => save(r) > 0).sort((a, b) => save(b) - save(a));
+    const saving = roi.totals.saving_usd_per_month_p50 != null ? Math.max(0, roi.totals.saving_usd_per_month_p50) : priced.reduce((a, r) => a + save(r), 0);
+    const savingLo = priced.reduce((a, r) => a + save(r, "p10"), 0), savingHi = priced.reduce((a, r) => a + save(r, "p90"), 0);
+    const savers = priced.filter((r) => save(r) > 0).sort((a, b) => save(b) - save(a));
     const best = (r) => Object.entries(r.categories || {}).sort((a, b) => a[1].cost_usd_per_month.p50 - b[1].cost_usd_per_month.p50)[0];
     const chance = priced.reduce((a, r) => a + r.api_cost_usd_per_month.p50 * (r.savings_probability || 0), 0) / (priced.reduce((a, r) => a + r.api_cost_usd_per_month.p50, 0) || 1);
+    const samples = (roi.range_basis || {}).samples;
     const pastBe = priced.filter((r) => r.breakeven_tokens_per_day && r.breakeven_tokens_per_day.p50 && r.tokens_per_day >= r.breakeven_tokens_per_day.p50);
 
-    // the hero: what's leaking, how fast, and a counter that keeps running while you read
+    // the hero: the typical monthly saving, and how much of today's bill it is
     const figure = el("span", { class: "pv-hero-num" });
-    const ticker = el("b", { class: "pv-hero-tick" });
-    pvCountUp(figure, leak, usd);
-    pvTicker(ticker, leak);
-    const hero = leak > 0 ? el("section", { class: "pv-hero span-6" },
+    pvCountUp(figure, saving, usd);
+    const hero = saving > 0 ? el("section", { class: "pv-hero span-6" },
       el("div", { class: "pv-hero-main" },
-        el("p", { class: "pv-hero-eyebrow" }, el("span", { class: "pv-pulse", "aria-hidden": "true" }), "Money leaking from your AI bill"),
+        el("p", { class: "pv-hero-eyebrow", text: "Possible saving on your AI bill" }),
         el("p", { class: "pv-hero-figure" }, figure, el("span", { class: "pv-hero-unit", text: "a month" })),
-        el("p", { class: "pv-hero-line", text: `${share(leak, spend)} of your ${usd(spend)} monthly API spend buys nothing a cheaper option wouldn't.` }),
-        el("p", { class: "pv-hero-meta" }, `${usdc(leak / PV_HOURS)} an hour · ${usd(leak / 30.4)} a day · `, ticker, " since you opened this page")),
+        el("p", { class: "pv-hero-line", text: `${share(saving, spend)} of your ${usd(spend)} monthly API spend, in the typical case.` }),
+        el("p", { class: "pv-hero-meta", text: `Cautious ${usd(savingLo)} · best ${usd(savingHi)} a month` })),
       el("div", { class: "pv-hero-side" },
         el("button", { class: "pv-cta", type: "button", onclick: () => pvGo(4) }, "See the way out", icon("0 0 16 16", "", "M3 8h10M9 4l4 4-4 4")),
         el("p", { class: "pv-fine", text: "If an open model holds your quality bar: Phase 5 checks it before anything moves." })))
@@ -96,11 +95,11 @@
         el("div", { class: "pv-hero-main" },
           el("p", { class: "pv-hero-eyebrow", text: "Your AI bill" }),
           el("p", { class: "pv-hero-figure" }, el("span", { class: "pv-hero-num", text: usd(spend) }), el("span", { class: "pv-hero-unit", text: "a month" })),
-          el("p", { class: "pv-hero-line", text: "Nothing leaking worth a migration: staying on the API is the cheapest way to run this today." })));
+          el("p", { class: "pv-hero-line", text: "No saving worth a migration: staying on the API is the cheapest way to run this today." })));
 
     // what's exposed: the inefficiencies, worst first, each with what it costs
     const exposures = [];
-    const overkill = leaking.filter((r) => { const q = ((r.categories || {}).managed_endpoint || {}).quality_profile; return q && (q.verdict === "better" || q.verdict === "on_par"); });
+    const overkill = savers.filter((r) => { const q = ((r.categories || {}).managed_endpoint || {}).quality_profile; return q && (q.verdict === "better" || q.verdict === "on_par"); });
     if (overkill.length) {
       const sp = overkill[0].switch_point || {};
       exposures.push({ sev: "critical", title: "Frontier prices for work an open model already matches",
@@ -179,21 +178,21 @@
       hero,
       pvKpis([
         { label: "Monthly API spend", value: usd(spend), sub: `${plural(roi.routes.length, "route")} · ${PROVIDER_NAMES[topProvider] || topProvider || ""}` },
-        { label: "Leaking every month", value: usd(leak), sub: `${share(leak, spend)} of the bill`, hot: true, tip: `Typical case. Cautious ${usd(leakLo)}, best ${usd(leakHi)} a month.` },
-        { label: "Gone in a year", value: usdk(leak * 12), sub: "if nothing changes" },
-        { label: "Routes leaking", value: `${leaking.length} of ${roi.routes.length}`, sub: unpriced.length ? `${unpriced.length} couldn't be priced` : "every route priced" },
-        { label: "Bill after the fix", value: usd(spend - leak), sub: `${share(leak, spend)} lower` },
-        { label: "Odds it pays off", value: `${Math.round(chance * 100)}%`, sub: "of 2,000 simulated months" },
+        { label: "Saving a month", value: usd(saving), sub: `${share(saving, spend)} of the bill`, hot: true, tip: `Typical case. Cautious ${usd(savingLo)}, best ${usd(savingHi)} a month.` },
+        { label: "Saving a year", value: usdk(saving * 12), sub: "in the typical case" },
+        { label: "Routes that would save", value: `${savers.length} of ${roi.routes.length}`, sub: unpriced.length ? `${unpriced.length} couldn't be priced` : "every route priced" },
+        { label: "Bill after the fix", value: usd(spend - saving), sub: `${share(saving, spend)} lower` },
+        { label: "Odds it pays off", value: `${Math.round(chance * 100)}%`, sub: samples ? `of ${fmt(samples)} simulated months` : "of the simulated months" },
       ]),
-      leak > 0 ? pvCard("The next 12 months", "money out, staying against switching", pvCumulative(spend, spend - leak, leakLo, leakHi), 4) : null,
+      saving > 0 ? pvCard("The next 12 months", "money out, staying against switching", pvCumulative(spend, spend - saving, savingLo, savingHi), 4) : null,
       pvCard("Will it pay off?", null, el("div", { class: "pv-payoff" },
         pvGauge(chance, `${Math.round(chance * 100)}%`, "of simulated months save money"),
         el("dl", { class: "pv-mini" },
-          el("dt", { text: "Cautious month" }), el("dd", { text: usd(leakLo) }),
-          el("dt", { text: "Typical month" }), el("dd", { class: "hot", text: usd(leak) }),
-          el("dt", { text: "Good month" }), el("dd", { text: usd(leakHi) }))), leak > 0 ? 2 : 6),
+          el("dt", { text: "Cautious month" }), el("dd", { text: usd(savingLo) }),
+          el("dt", { text: "Typical month" }), el("dd", { class: "hot", text: usd(saving) }),
+          el("dt", { text: "Good month" }), el("dd", { text: usd(savingHi) }))), saving > 0 ? 2 : 6),
       exposures.length ? pvCard("What's exposed", `${plural(exposures.length, "finding")}, worst first`, exposureList, 6, "pv-exposure-card") : null,
-      pvCard("Where it leaks", "today against the cheapest alternative, a month", pvPairs(priced.map((r) => {
+      pvCard("Where the saving is", "today against the cheapest alternative, a month", pvPairs(priced.map((r) => {
         const b = best(r), p = routeParts(r.name), after = b ? b[1].cost_usd_per_month.p50 : r.api_cost_usd_per_month.p50;
         return { label: p.svc, sub: p.model, before: r.api_cost_usd_per_month.p50, after,
           text: after < r.api_cost_usd_per_month.p50 ? `−${usdk(r.api_cost_usd_per_month.p50 - after)}` : "no saving",
@@ -257,7 +256,7 @@
         { label: "Recommended", value: rec0 ? rec0.model : "Stay", sub: rec0 ? rec0.provider : "on the API" },
         { label: "Bill after", value: usd(after), sub: `was ${usd(today)}` },
         { label: "Saved every month", value: usd(today - after), sub: `${share(today - after, today)} less`, hot: today - after > 0,
-          tip: "A little more than the leak in Phase 3: here routes on the same model share one endpoint, so the integration cost counts once instead of per route." },
+          tip: "A little more than the saving in Phase 3: here routes on the same model share one endpoint, so the integration cost counts once instead of per route." },
         { label: "Match today's quality", value: String(parity), sub: `options for ${g0.frontier_model} traffic` },
       ]),
       decision ? el("div", { class: "span-6" }, decision) : null,

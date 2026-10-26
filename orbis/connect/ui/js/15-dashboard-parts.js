@@ -3,7 +3,6 @@
   // The full results (runs, settings, uploads, every table) wait under Workings, unchanged. Charts are plain HTML
   // and SVG: the page loads nothing from anywhere.
 
-  const PV_HOURS = 730; // hours in an average month
   const usdk = (n) => (n == null || !Number.isFinite(n) ? "n/a" : Math.abs(n) >= 1e6 ? `$${(n / 1e6).toFixed(2)}M`
     : Math.abs(n) >= 1e4 ? `$${(n / 1e3).toFixed(1)}k` : usd(n));
   const usdc = (n) => (n == null || !Number.isFinite(n) ? "n/a" : Math.abs(n) < 100 ? `$${n.toFixed(2)}` : usd(n));
@@ -140,7 +139,7 @@
       svgEl("circle", { cx: x(n - 1), cy: y(a[n - 1]), r: 4.5, class: "pv-dot after" }),
       svgEl("text", { x: x(n - 1) + 10, y: y(s[n - 1]) + 4, class: "pv-end stay" }, usdk(s[n - 1])),
       svgEl("text", { x: x(n - 1) + 10, y: y(a[n - 1]) + 4, class: "pv-end after" }, usdk(a[n - 1])),
-      svgEl("text", { x: x(7), y: (y(s[7]) + y(a[7])) / 2 + 6, class: "pv-gap-label", "text-anchor": "middle" }, `${usdk(s[n - 1] - a[n - 1])} left on the table`),
+      svgEl("text", { x: x(7), y: (y(s[7]) + y(a[7])) / 2 + 6, class: "pv-gap-label", "text-anchor": "middle" }, `${usdk(s[n - 1] - a[n - 1])} saved`),
     ];
     return el("div", { class: "pv-chart" },
       svgEl("svg", { viewBox: `0 0 ${W} ${H}`, role: "img", "aria-label": `Over 12 months: ${usdk(s[n - 1])} staying on the API, ${usdk(a[n - 1])} after switching` }, ...parts),
@@ -149,7 +148,7 @@
         lo != null && hi != null ? el("span", { class: "k range", text: `Saving range ${usdk(lo * 12)} – ${usdk(hi * 12)} a year` }) : null));
   }
 
-  // money that counts up as the page is read: the figure lands from zero, the ticker never stops
+  // a figure that counts up from zero as it lands
   function pvCountUp(node, value, fmtv) {
     if (!motionOK()) { node.textContent = fmtv(value); return; }
     const t0 = performance.now(), dur = 1100;
@@ -161,17 +160,6 @@
     };
     requestAnimationFrame(step);
   }
-  function pvTicker(node, perMonth) {
-    const t0 = performance.now(), perMs = perMonth / (PV_HOURS * 3600 * 1000);
-    let shown = false; // built before it's on the page: stop only once it has been shown and is gone again
-    const tick = () => {
-      if (node.isConnected) shown = true; else if (shown) { clearInterval(id); return; }
-      node.textContent = `$${((performance.now() - t0) * perMs).toFixed(2)}`;
-    };
-    const id = setInterval(tick, 90);
-    tick();
-  }
-
   // one tooltip for every [data-tip] in the phases view
   const pvTip = el("div", { class: "pv-tip", role: "tooltip", hidden: true });
   document.body.append(pvTip);
@@ -211,7 +199,7 @@
     }
     if (ph.n === 3 && roi && roi.roi) {
       const leak = roi.roi.totals.saving_usd_per_month_p50 || 0;
-      return leak > 0 ? { text: `${usdk(leak)} a month leaking`, hot: true } : { text: "No leak worth fixing" };
+      return leak > 0 ? { text: `${usdk(leak)} a month to save`, hot: true } : { text: "No saving worth a move" };
     }
     if (ph.n === 4) {
       if (lock && lock.lock) return { text: `Locked: ${lock.lock.record.decision.model}` };
