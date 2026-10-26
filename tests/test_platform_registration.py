@@ -177,28 +177,3 @@ def test_plan_for_hardware_carries_the_suggestion(monkeypatch):
     monkeypatch.setattr(reg.panel, "effective", lambda s, st, p, a: reg.panel._overlay(a, None))
     plan = reg.plan_for(None, None, None)
     assert plan["suggested_config"] is not None and plan["suggested_config"]["gpu"] == "L40S-48GB"
-
-
-def test_replay_fixture_outside_the_fixtures_dir_is_refused():
-    with pytest.raises(ValueError, match="no replay fixture"):
-        registration._load_replay_fixture("../../../etc/passwd")
-    with pytest.raises(ValueError, match="no replay fixture"):
-        registration._load_replay_fixture("not-a-real-fixture.json")
-
-
-def test_replay_fixture_loads_and_measures_the_plan():
-    fixture = registration._load_replay_fixture("gpt-oss-20b_l40s_fp8.json")
-    assert fixture["engine"] == "vllm" and len(fixture["load_points"]) == 5
-    plan = registration.build_plan(hardware_decision(), GROUP, ASSUMPTIONS, LOCK, NOW)
-    measured = registration._apply_measurement(plan, fixture, LOCK["requirements"], mode="replay",
-                                               source="replay fixture: test")
-    assert measured["measured"] is True and measured["tier"] == "T1_profiled" and measured["mode"] == "replay"
-    assert measured["engine"] == "vllm"
-    points = measured["benchmark"]["pools"][0]["load_points"]
-    peak = points[3]  # "required peak"
-    assert peak["predicted"]["ttft_ms"] == 150.0  # the roofline's own T0 prediction, kept alongside
-    assert peak["measured"]["ttft_ms"]["p95"] == 341
-    assert peak["meets_requirements"] is True  # 341ms TTFT / 51.3ms TPOT both clear the 2000/60ms requirement
-    overload = points[4]  # "25% above required peak: where it breaks"
-    assert overload["measured"]["tpot_ms"]["p95"] == 78.4 > LOCK["requirements"]["tpot_ms"]
-    assert overload["meets_requirements"] is False  # TPOT alone breaks the SLO at this load
