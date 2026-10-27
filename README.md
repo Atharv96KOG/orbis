@@ -1,5 +1,7 @@
 # Orbis
 
+[![CI](https://github.com/Orbis-Calfus/orbis/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/Orbis-Calfus/orbis/actions/workflows/ci.yml)
+
 Orbis finds where a system calls AI models, then works out whether, where and
 how that inference should run more cheaply, with every number labeled by how
 it was obtained.
