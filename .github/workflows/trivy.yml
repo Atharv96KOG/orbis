@@ -49,6 +49,7 @@ jobs:
           from datetime import datetime, timezone
           from pathlib import Path
 
+          Path("reports").mkdir(exist_ok=True)
           raw_path = Path("reports/trivy.json")
           raw = json.loads(raw_path.read_text()) if raw_path.exists() else {}
           groups = {

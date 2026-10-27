@@ -40,7 +40,9 @@ jobs:
           python -m venv "$RUNNER_TEMP/semgrep"
           "$RUNNER_TEMP/semgrep/bin/python" -m pip install --upgrade pip
           "$RUNNER_TEMP/semgrep/bin/python" -m pip install semgrep
-          echo "$RUNNER_TEMP/semgrep/bin" >> "$GITHUB_PATH"
+          mkdir -p "$RUNNER_TEMP/semgrep-bin"
+          ln -s "$RUNNER_TEMP/semgrep/bin/semgrep" "$RUNNER_TEMP/semgrep-bin/semgrep"
+          echo "$RUNNER_TEMP/semgrep-bin" >> "$GITHUB_PATH"
 
       - name: Install project and development dependencies
         run: |
@@ -69,6 +71,7 @@ jobs:
           from datetime import datetime, timezone
           from pathlib import Path
 
+          Path("reports").mkdir(exist_ok=True)
           report = Path("reports/junit.xml")
           root = ET.parse(report).getroot() if report.exists() else None
           totals = {key: int(root.get(key, 0)) if root is not None else 0

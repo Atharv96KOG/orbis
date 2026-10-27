@@ -52,6 +52,7 @@ jobs:
           from datetime import datetime, timezone
           from pathlib import Path
 
+          Path("reports").mkdir(exist_ok=True)
           path = Path("reports/ruff.json")
           issues = json.loads(path.read_text()) if path.exists() else []
           outcome = os.environ["LINT_OUTCOME"]
