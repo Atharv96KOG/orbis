@@ -1,0 +1,163 @@
+name: Semgrep - Security Scanning
+
+on:
+  pull_request:
+  push:
+    branches:
+      - main
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  semgrep:
+    name: Semgrep security audit
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+
+      - name: Set up Python
+        uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5
+        with:
+          python-version: "3.11"
+
+      - name: Install Semgrep
+        run: |
+          python -m venv "$RUNNER_TEMP/semgrep"
+          "$RUNNER_TEMP/semgrep/bin/python" -m pip install --upgrade pip
+          "$RUNNER_TEMP/semgrep/bin/python" -m pip install semgrep
+          echo "$RUNNER_TEMP/semgrep/bin" >> "$GITHUB_PATH"
+
+      - name: Scan source with Semgrep
+        id: scan
+        continue-on-error: true
+        env:
+          SEMGREP_SEND_METRICS: "off"
+          SEMGREP_ENABLE_VERSION_CHECK: "0"
+        run: |
+          mkdir -p reports
+          semgrep scan --config p/security-audit --json --output reports/semgrep.json \
+            --metrics=off --disable-version-check orbis
+
+      - name: Build sanitized Semgrep report
+        if: always()
+        env:
+          SCAN_OUTCOME: ${{ steps.scan.outcome }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          python - <<'PY'
+          import json
+          import os
+          from collections import Counter
+          from datetime import datetime, timezone
+          from pathlib import Path
+
+          Path("reports").mkdir(exist_ok=True)
+          raw_path = Path("reports/semgrep.json")
+          raw = json.loads(raw_path.read_text()) if raw_path.exists() else {}
+          results = raw.get("results", [])
+          severity = Counter(
+              str(result.get("extra", {}).get("severity", "UNKNOWN")).upper()
+              for result in results
+          )
+          levels = {"ERROR": "HIGH", "WARNING": "MEDIUM", "INFO": "LOW"}
+          counts = Counter(levels.get(level, level) for level, count in severity.items() for _ in range(count))
+          findings = []
+          for result in results:
+              findings.append({
+                  "rule": result.get("check_id", "unknown"),
+                  "severity": levels.get(str(result.get("extra", {}).get("severity", "UNKNOWN")).upper(),
+                                         str(result.get("extra", {}).get("severity", "UNKNOWN")).upper()),
+                  "path": result.get("path", ""),
+                  "line": result.get("start", {}).get("line"),
+              })
+          sanitized = {
+              "scanner": "Semgrep",
+              "finding_counts": dict(counts),
+              "scanner_errors": len(raw.get("errors", [])),
+              "findings": findings,
+          }
+          Path("reports/semgrep-sanitized.json").write_text(json.dumps(sanitized, indent=2) + "\n")
+          high = counts["CRITICAL"] + counts["HIGH"]
+          outcome = os.environ["SCAN_OUTCOME"]
+          errors = sanitized["scanner_errors"]
+          status = "PASSED" if outcome == "success" and errors == 0 and high == 0 else "FAILED"
+          lines = [
+              f"## [{status}] Semgrep Security Scan Results",
+              "",
+              f"**Status:** {status} — {'No HIGH or CRITICAL findings.' if high == 0 else f'{high} HIGH/CRITICAL finding(s).'}",
+              "",
+              "| Severity | Findings |",
+              "|---|---:|",
+              *[f"| {name} | {counts[name]} |" for name in ("CRITICAL", "HIGH", "MEDIUM", "LOW", "UNKNOWN")],
+              f"| **Total** | **{len(results)}** |",
+              "",
+              f"**Scan time:** {datetime.now(timezone.utc).strftime('%Y-%m-%d %H:%M:%S UTC')}",
+              f"**Service:** `orbis`",
+              f"**Scanner errors:** {errors}",
+              "",
+              f"[Full sanitized report and workflow run]({os.environ['RUN_URL']})",
+          ]
+          Path("reports/summary.md").write_text("\n".join(lines) + "\n")
+          with open(os.environ["GITHUB_STEP_SUMMARY"], "a") as summary:
+              summary.write("\n".join(lines) + "\n")
+          PY
+
+      - name: Upload sanitized Semgrep report
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: semgrep-security-report
+          path: |
+            reports/summary.md
+            reports/semgrep-sanitized.json
+          if-no-files-found: warn
+          retention-days: 14
+
+      - name: Enforce Semgrep security threshold
+        if: always()
+        env:
+          SCAN_OUTCOME: ${{ steps.scan.outcome }}
+        run: |
+          python - <<'PY'
+          import json
+          import os
+          from pathlib import Path
+
+          report = Path("reports/semgrep-sanitized.json")
+          data = json.loads(report.read_text()) if report.exists() else {}
+          counts = data.get("finding_counts", {})
+          if os.environ["SCAN_OUTCOME"] != "success" or data.get("scanner_errors", 1) or \
+                  counts.get("CRITICAL", 0) + counts.get("HIGH", 0):
+              raise SystemExit("Semgrep scan failed or reported HIGH/CRITICAL findings.")
+          PY
+
+  report:
+    needs: semgrep
+    if: always() && github.event_name == 'pull_request' && github.event.pull_request.head.repo.fork == false && needs.semgrep.result != 'cancelled'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      pull-requests: write
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+
+      - name: Download Semgrep report
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          name: semgrep-security-report
+          path: reports
+
+      - name: Report Semgrep results on the pull request
+        uses: ./.github/actions/post-pr-report
+        with:
+          report-path: reports/summary.md
+          marker: "<!-- orbis-semgrep-report -->"

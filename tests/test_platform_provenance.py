@@ -37,7 +37,7 @@ def test_a_complete_value_is_normalized():
     ({"unit": ""}, "unit is required"),
     ({"unit": "  "}, "unit is required"),
     ({"source": ""}, "source is required"),
-    ({"retrieved_at": datetime(2026, 9, 1)}, "timezone-aware"),  # noqa: DTZ001 -- the naive datetime under test
+    ({"retrieved_at": datetime(2026, 9, 1)}, "timezone-aware"),  # naive datetime under test
     ({"retrieved_at": "2026-09-01"}, "timezone-aware"),
     ({"method": "generated"}, "'generated' is not a valid Method"),  # LLMs extract, never originate
     ({"confidence_tier": "REFUSED"}, "'REFUSED' is not a valid Tier"),

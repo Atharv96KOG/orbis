@@ -1,0 +1,168 @@
+name: Trivy Security Scan
+
+on:
+  pull_request:
+  push:
+    branches:
+      - main
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  trivy:
+    name: Filesystem vulnerability, misconfiguration, and secret scan
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+
+      - name: Install Trivy
+        uses: aquasecurity/setup-trivy@81e514348e19b6112ce2a7e3ecbafe19c1e1f567 # v0.3.1
+        with:
+          version: v0.76.1
+
+      - name: Scan filesystem with Trivy
+        id: scan
+        continue-on-error: true
+        run: |
+          mkdir -p reports
+          trivy fs --scanners vuln,misconfig,secret --severity UNKNOWN,LOW,MEDIUM,HIGH,CRITICAL \
+            --skip-dirs tests/fixtures --format json --output reports/trivy.json .
+
+      - name: Build sanitized Trivy report
+        if: always()
+        env:
+          SCAN_OUTCOME: ${{ steps.scan.outcome }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          python3 - <<'PY'
+          import json
+          import os
+          from collections import Counter
+          from datetime import datetime, timezone
+          from pathlib import Path
+
+          Path("reports").mkdir(exist_ok=True)
+          raw_path = Path("reports/trivy.json")
+          raw = json.loads(raw_path.read_text()) if raw_path.exists() else {}
+          groups = {
+              "Vulnerabilities": "Vulnerability",
+              "Misconfigurations": "Misconfiguration",
+              "Secrets": "Secret",
+          }
+          counts = {category: Counter() for category in groups.values()}
+          findings = []
+          for result in raw.get("Results", []):
+              target = result.get("Target", "")
+              for field, category in groups.items():
+                  for item in result.get(field) or []:
+                      level = str(item.get("Severity", "UNKNOWN")).upper()
+                      counts[category][level] += 1
+                      findings.append({
+                          "category": category,
+                          "id": item.get("VulnerabilityID") or item.get("ID") or item.get("RuleID") or item.get("AVDID"),
+                          "severity": level,
+                          "title": item.get("Title", ""),
+                          "target": target,
+                          "line": item.get("StartLine") or item.get("CauseMetadata", {}).get("StartLine"),
+                          "package": item.get("PkgName"),
+                          "installed_version": item.get("InstalledVersion"),
+                          "fixed_version": item.get("FixedVersion"),
+                      })
+          sanitized = {
+              "scanner": "Trivy",
+              "finding_counts": {category: dict(values) for category, values in counts.items()},
+              "findings": findings,
+          }
+          Path("reports/trivy-sanitized.json").write_text(json.dumps(sanitized, indent=2) + "\n")
+          high = sum(values["HIGH"] + values["CRITICAL"] for values in counts.values())
+          outcome = os.environ["SCAN_OUTCOME"]
+          status = "PASSED" if outcome == "success" and high == 0 else "FAILED"
+          lines = [
+              f"## [{status}] Trivy Security Scan Results",
+              "",
+              f"**Status:** {status} — {'No HIGH or CRITICAL vulnerabilities, misconfigurations, or secrets detected.' if high == 0 else f'{high} HIGH/CRITICAL finding(s) detected.'}",
+              "",
+              "| Scan type | Critical | High | Medium | Low | Total |",
+              "|---|---:|---:|---:|---:|---:|",
+          ]
+          for category, values in counts.items():
+              total = sum(values.values())
+              lines.append(
+                  f"| {category} | {values['CRITICAL']} | {values['HIGH']} | "
+                  f"{values['MEDIUM']} | {values['LOW']} | {total} |"
+              )
+          lines.extend([
+              f"| **All scans** | **{sum(v['CRITICAL'] for v in counts.values())}** | "
+              f"**{sum(v['HIGH'] for v in counts.values())}** | "
+              f"**{sum(v['MEDIUM'] for v in counts.values())}** | "
+              f"**{sum(v['LOW'] for v in counts.values())}** | **{len(findings)}** |",
+              "",
+              f"**Scan time:** {datetime.now(timezone.utc).strftime('%Y-%m-%d %H:%M:%S UTC')}",
+              f"**Service:** `orbis`",
+              "",
+              f"[Full sanitized report and workflow run]({os.environ['RUN_URL']})",
+          ])
+          Path("reports/summary.md").write_text("\n".join(lines) + "\n")
+          with open(os.environ["GITHUB_STEP_SUMMARY"], "a") as summary:
+              summary.write("\n".join(lines) + "\n")
+          PY
+
+      - name: Upload sanitized Trivy report
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: trivy-security-report
+          path: |
+            reports/summary.md
+            reports/trivy-sanitized.json
+          if-no-files-found: warn
+          retention-days: 14
+
+      - name: Enforce Trivy security threshold
+        if: always()
+        env:
+          SCAN_OUTCOME: ${{ steps.scan.outcome }}
+        run: |
+          python3 - <<'PY'
+          import json
+          import os
+          from pathlib import Path
+
+          report = Path("reports/trivy-sanitized.json")
+          data = json.loads(report.read_text()) if report.exists() else {}
+          counts = data.get("finding_counts", {})
+          high = sum(levels.get("CRITICAL", 0) + levels.get("HIGH", 0) for levels in counts.values())
+          if os.environ["SCAN_OUTCOME"] != "success" or not report.exists() or high:
+              raise SystemExit("Trivy scan failed or reported HIGH/CRITICAL findings.")
+          PY
+
+  report:
+    needs: trivy
+    if: always() && github.event_name == 'pull_request' && github.event.pull_request.head.repo.fork == false && needs.trivy.result != 'cancelled'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      pull-requests: write
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+
+      - name: Download Trivy report
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          name: trivy-security-report
+          path: reports
+
+      - name: Report Trivy results on the pull request
+        uses: ./.github/actions/post-pr-report
+        with:
+          report-path: reports/summary.md
+          marker: "<!-- orbis-trivy-report -->"
