@@ -1,6 +1,9 @@
 # Orbis
 
-[![CI](https://github.com/Orbis-Calfus/orbis/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/Orbis-Calfus/orbis/actions/workflows/ci.yml)
+[![Lint Checks](https://github.com/Orbis-Calfus/orbis/actions/workflows/lint.yml/badge.svg?branch=main)](https://github.com/Orbis-Calfus/orbis/actions/workflows/lint.yml)
+[![Unit Tests](https://github.com/Orbis-Calfus/orbis/actions/workflows/unit-tests.yml/badge.svg?branch=main)](https://github.com/Orbis-Calfus/orbis/actions/workflows/unit-tests.yml)
+[![Semgrep Security Scanning](https://github.com/Orbis-Calfus/orbis/actions/workflows/semgrep.yml/badge.svg?branch=main)](https://github.com/Orbis-Calfus/orbis/actions/workflows/semgrep.yml)
+[![Trivy Security Scan](https://github.com/Orbis-Calfus/orbis/actions/workflows/trivy.yml/badge.svg?branch=main)](https://github.com/Orbis-Calfus/orbis/actions/workflows/trivy.yml)
 
 Orbis finds where a system calls AI models, then works out whether, where and
 how that inference should run more cheaply, with every number labeled by how

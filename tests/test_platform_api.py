@@ -78,10 +78,12 @@ def test_github_and_google_stub_users_share_the_development_org(client):
 def test_forged_or_expired_sessions_are_refused(client, signed_in):
     user_id = signed_in.get("/api/me").json()["user"]["id"]
     for token in (auth.sign_session("wrong-secret", uuid.UUID(user_id)), f"{user_id}.9999999999.deadbeef", "junk"):
+        client.cookies.clear()
         client.cookies.set(auth.COOKIE, token)
         assert client.get("/api/me").status_code == 401
     from datetime import UTC, datetime
     expired = auth.sign_session("test-secret", uuid.UUID(user_id), now=datetime(2020, 1, 1, tzinfo=UTC))
+    client.cookies.clear()
     client.cookies.set(auth.COOKIE, expired)
     assert client.get("/api/me").status_code == 401
 
