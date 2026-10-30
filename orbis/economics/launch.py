@@ -144,7 +144,13 @@ spec:
   template:
     metadata:
       labels: {{app: {name}}}
+      annotations:  # Prometheus reads vLLM's queue length from here
+        prometheus.io/scrape: "true"
+        prometheus.io/port: "{PORT}"
+        prometheus.io/path: /metrics
     spec:
+      tolerations:  # GPU machines are usually tainted so only GPU work lands on them
+        - {{key: {resource}, operator: Exists, effect: NoSchedule}}
       containers:
         - name: vllm
           image: {ROCM_IMAGE if amd else VLLM_IMAGE}
@@ -171,21 +177,51 @@ spec:
 """
     if autoscale_min is not None:
         k8s += f"""---
-# Scale on queue depth (vLLM's vllm:num_requests_waiting), via Prometheus Adapter or KEDA.
-apiVersion: autoscaling/v2
-kind: HorizontalPodAutoscaler
+# Adds and removes vLLM servers by how many requests wait in their queue (vLLM's vllm:num_requests_waiting).
+# Needs KEDA (keda.sh) and Prometheus scraping the pods (the annotations above); set serverAddress to yours.
+# minReplicaCount 0 turns every GPU off when idle; the first request then waits for the model to load.
+apiVersion: keda.sh/v1alpha1
+kind: ScaledObject
 metadata:
   name: {name}
 spec:
-  scaleTargetRef: {{apiVersion: apps/v1, kind: Deployment, name: {name}}}
-  minReplicas: {autoscale_min}
-  maxReplicas: {replicas}
-  metrics:
-    - type: Pods
-      pods:
-        metric: {{name: vllm:num_requests_waiting}}
-        target: {{type: AverageValue, averageValue: "4"}}
+  scaleTargetRef: {{name: {name}}}
+  minReplicaCount: {autoscale_min}
+  maxReplicaCount: {replicas}
+  cooldownPeriod: 300
+  triggers:
+    - type: prometheus
+      metadata:
+        serverAddress: http://prometheus-server.monitoring.svc
+        query: sum(vllm:num_requests_waiting{{model_name="{model.hf_id}"}})
+        threshold: "4"
 """
+        if provider.lower() in ("aws", "amazon"):
+            k8s += f"""---
+# GPU machines that come and go with the servers (Karpenter on EKS): without a machine autoscaler, a new server
+# waits for a free GPU machine that never comes.
+apiVersion: karpenter.sh/v1
+kind: NodePool
+metadata:
+  name: {name}-gpu
+spec:
+  template:
+    spec:
+      requirements:
+        - {{key: node.kubernetes.io/instance-type, operator: In, values: ["{instance_type}"]}}
+        - {{key: karpenter.sh/capacity-type, operator: In, values: ["on-demand"]}}
+      taints:
+        - {{key: {resource}, effect: NoSchedule}}
+      nodeClassRef: {{group: karpenter.k8s.aws, kind: EC2NodeClass, name: default}}
+  limits:
+    {resource}: {replicas * tp}
+  disruption:
+    consolidationPolicy: WhenEmpty
+    consolidateAfter: 10m
+"""
+        else:
+            k8s += ("# GPU machines must come and go with the servers too: turn on your cloud's node autoscaling for "
+                    "the GPU node pool\n# (GKE node auto-provisioning, AKS cluster autoscaler, or Karpenter).\n")
     per_instance = max(gpus_per_instance // tp, 1) if gpus_per_instance >= tp else 1
     instances = math.ceil(replicas / per_instance)
     host = ("ROCm driver + Docker" if amd else "NVIDIA driver + Docker (e.g. a Deep Learning AMI)")

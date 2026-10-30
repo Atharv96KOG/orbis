@@ -28,7 +28,9 @@ didn't produce.
 Progress is recorded as job events but, like every stage, only becomes visible once the run finishes (the job
 system commits them at the end, not as they happen) -- the UI shows "running" meanwhile, then the full step log.
 
-  GET /api/projects/{id}/simulation   the current run's result, or why it can't run yet
+  GET /api/projects/{id}/simulation    the current run's result, or why it can't run yet
+  GET /api/projects/{id}/backup-plan   backup providers for the sized deployment, and a SkyPilot file
+                                       (orbis.economics.backup), from today's prices
 """
 # No `from __future__ import annotations` here: FastAPI resolves the app's dependency aliases (DB, CurrentUser) in
 # register_routes from live annotations.
@@ -835,3 +837,27 @@ def register_routes(app: FastAPI, *, DB, CurrentUser, own_project, store: Object
                     "preview": True}
         except (stages.StageNotReady, ValueError) as e:
             return {"run_id": None, "result": None, "reason": str(e)}
+
+    @app.get("/api/projects/{project_id}/backup-plan")
+    def get_backup_plan(project_id: uuid.UUID, user: CurrentUser, session: DB):
+        """Where to run the deployment when its provider has no free machines, from today's prices."""
+        from orbis.economics import backup
+        from orbis.platform import evidence
+        from orbis.platform.models import EvidenceKind
+        project = own_project(session, user, project_id)
+        run = stages.current_run(session, project.id, Stage.SIMULATED)
+        d = roi.artifact(store, run, SIMULATION) if run else None
+        if not d and stages.current_run(session, project.id, Stage.REGISTERED):
+            d = deployment(session, store, project)
+        if not d or not d.get("available") or d.get("refused") or not d.get("deployment"):
+            return {"plan": None, "reason": (d or {}).get("reason") or "Size the deployment first (Size and configure)."}
+        dep = d["deployment"]
+        rows = [(r, store.get(r.key)) for r in evidence.live(session, project.id, [EvidenceKind.ASSUMPTIONS])]
+        assumptions = roi.latest_assumptions(session, store, rows)
+        offers = pricing.load(session, store, pricing.pin(session, store, [SnapshotKind.GPU_OFFERS]),
+                              SnapshotKind.GPU_OFFERS)
+        session.commit()
+        return {"plan": backup.plan(offers, assumptions, gpu=d["gpu"], tp=dep["tp"], replicas=dep["safe_replicas"],
+                                    primary_provider=d.get("provider") or "", primary_acquisition=d.get("acquisition") or "",
+                                    vllm_command=dep["launch"]["vllm"], now=datetime.now(UTC),
+                                    max_age_days=pricing.MAX_AGE_DAYS)}

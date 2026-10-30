@@ -45,6 +45,31 @@ def test_self_hosting_always_keeps_prompts_in_house():
     assert r["status"] == data_policy.MEETS and r["trains_on_api_data"] == "no"
 
 
+VAST = [{"provider": "vastai", "instance_type": "4x A100 SXM4"}]
+RUNPOD_COMMUNITY = [{"provider": "runpod", "instance_type": "runpod-community-NVIDIA A100-SXM4-80GB x4"}]
+RUNPOD_SECURE = [{"provider": "runpod", "instance_type": "runpod-secure-NVIDIA A100-SXM4-80GB x4"}]
+
+
+def test_marketplace_gpus_are_flagged_not_called_your_own_infrastructure():
+    r = data_policy.assess("self_host", "vastai", A, acquisition="spot", hardware=VAST)
+    assert r["status"] == data_policy.UNKNOWN and "individual host" in r["summary"] and r["reasons"]
+    community = data_policy.assess("self_host", "runpod", A, acquisition="on_demand", hardware=RUNPOD_COMMUNITY)
+    assert community["status"] == data_policy.UNKNOWN and "RunPod Community Cloud" in community["summary"]
+    secure = data_policy.assess("self_host", "runpod", A, acquisition="on_demand", hardware=RUNPOD_SECURE)
+    assert secure["status"] == data_policy.MEETS  # RunPod's own datacenter partners, not individual hosts
+    mixed = data_policy.assess("self_host", "quote + vastai", A, acquisition="hybrid",
+                               hardware=[{"provider": "quote", "instance_type": "box"}, *VAST])
+    assert mixed["basis"] == "marketplace host"  # one marketplace machine is enough to flag the option
+
+
+@pytest.mark.parametrize("strict", [
+    {"no_marketplace_hosts": True}, {"data_in_own_account": True},
+    {"required_certifications": ("SOC 2 Type II",)}, {"require_zero_retention": True}, {"max_retention_days": 0}])
+def test_marketplace_gpus_are_left_out_under_strict_requirements(strict):
+    r = data_policy.assess("self_host", "vastai", replace(A, **strict), acquisition="on_demand", hardware=VAST)
+    assert r["status"] == data_policy.FAILS and r["reasons"]
+
+
 def test_a_reviewed_provider_is_checked_against_the_requirements():
     assert data_policy.assess("managed_endpoint", "fireworks", A)["status"] == data_policy.MEETS
     strict = replace(A, max_retention_days=0)

@@ -201,6 +201,10 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         if settings.auth == "local":
             log.info("ORBIS_AUTH=local: no sign-in; answering 127.0.0.1 and localhost only")
         worker = start_thread_worker(sessions, store=store) if settings.worker == "thread" else None
+        if settings.price_refresh_hours:
+            with sessions() as session:
+                pricing.schedule_refresh(session, settings.price_refresh_hours)
+                session.commit()
         try:
             yield
         finally:

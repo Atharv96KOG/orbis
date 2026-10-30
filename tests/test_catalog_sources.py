@@ -1,13 +1,24 @@
 """The price-source parsers, on trimmed copies of the real responses (tests/fixtures/catalog, read 2026-10-04)."""
 import gzip
 import json
+import urllib.parse
 from datetime import UTC, datetime
 from pathlib import Path
 
 import pytest
 
 from orbis.catalog import collect
-from orbis.catalog.sources import aws, azure, gcp, litellm, openrouter, seed, shadeform
+from orbis.catalog.sources import (
+    aws,
+    azure,
+    gcp,
+    litellm,
+    openrouter,
+    runpod,
+    seed,
+    shadeform,
+    vast,
+)
 from orbis.catalog.types import (
     Acquisition,
     EndpointOffer,
@@ -119,6 +130,85 @@ def test_shadeform_hourly_price_is_cents_per_instance():
     assert by(offers, acquisition=Acquisition.SPOT)  # a spot rental type is its own offer
     keys = [(o.provider, o.instance_type, o.acquisition, o.region) for o in offers]
     assert len(keys) == len(set(keys))  # an instance type listed twice is one offer
+
+
+def test_vast_takes_the_median_reliable_listing_per_gpu():
+    offers = vast.parse(raw("vast.json"), snapshot_id="price:v", retrieved_at=AT)
+    [a100] = by(offers, instance_type="4x A100 SXM4", acquisition=Acquisition.ON_DEMAND)
+    assert a100.gpu == "A100-80GB" and a100.gpus_per_instance == 4 and a100.provider == "vastai"
+    assert a100.usd_per_gpu_hour == 0.987  # median of 0.601, 0.987, 1.621; the 0.81-reliable host is left out
+    assert a100.vendor_kind is VendorKind.NEOCLOUD and a100.available is True and a100.region is None
+    assert "3 host listings" in a100.notes and "1 in datacenters, 3 countries" in a100.notes
+    [spot] = by(offers, instance_type="4x A100 SXM4", acquisition=Acquisition.SPOT)
+    assert spot.usd_per_gpu_hour == 0.567  # 0.467 and 0.667; a bid above its ask isn't a spot price
+    [small] = by(offers, instance_type="1x A100 SXM4", acquisition=Acquisition.ON_DEMAND)
+    assert small.gpu == "A100-40GB" and small.usd_per_gpu_hour == 0.402
+
+
+def test_vast_maps_a800_to_a100_skips_unmodeled_cards_and_counts_a_listing_once():
+    offers = vast.parse(raw("vast.json"), snapshot_id="price:v", retrieved_at=AT)
+    [a800] = by(offers, instance_type="4x A800 PCIE", acquisition=Acquisition.ON_DEMAND)
+    assert a800.gpu == "A100-80GB" and a800.usd_per_gpu_hour == 0.48025 and "A800" in a800.notes  # unrentable one out
+    [h100] = by(offers, instance_type="8x H100 SXM", acquisition=Acquisition.ON_DEMAND)
+    assert h100.gpu == "H100-SXM-80GB" and h100.usd_per_gpu_hour == 2.401 and "1 host listing " in h100.notes
+    assert not [o for o in offers if "CMP" in o.instance_type]
+
+
+def test_vast_collector_asks_per_gpu_count_when_a_name_fills_a_page():
+    asked = []
+
+    def fetch(url, headers):
+        q = json.loads(urllib.parse.parse_qs(urllib.parse.urlparse(url).query)["q"][0])
+        asked.append((q["gpu_name"]["eq"], q.get("num_gpus", {}).get("eq")))
+        full = q["gpu_name"]["eq"] == "H100 SXM" and "num_gpus" not in q
+        return json.dumps({"offers": [{"id": i} for i in range(vast.PAGE if full else 1)]}).encode()
+
+    bundle = json.loads(collect.SOURCES["vastai"].collect(fetch, collect.CollectConfig()))
+    assert set(bundle["queries"]) == set(vast.VAST_NAMES)
+    assert [n for name, n in asked if name == "H100 SXM"] == [None, *vast.GPU_COUNTS]
+    assert len(bundle["queries"]["H100 SXM"]) == len(vast.GPU_COUNTS)
+    assert all(n is None for name, n in asked if name != "H100 SXM")
+
+
+def test_runpod_prices_each_pod_size_per_gpu_with_live_stock():
+    offers = runpod.parse(raw("runpod.json"), snapshot_id="price:r", retrieved_at=AT)
+    four = by(offers, instance_type="runpod-secure-NVIDIA H100 80GB HBM3 x4", acquisition=Acquisition.ON_DEMAND)[0]
+    assert (four.gpu, four.gpus_per_instance, four.usd_per_gpu_hour, four.available) == ("H100-SXM-80GB", 4, 3.99, True)
+    assert four.provider == "runpod" and four.vendor_kind is VendorKind.NEOCLOUD and "some free to rent now" in four.notes
+    eight = by(offers, instance_type="runpod-secure-NVIDIA H100 80GB HBM3 x8")[0]
+    assert eight.available is False and eight.usd_per_gpu_hour == 3.99 and "list price; all rented right now" in eight.notes
+    [spot] = by(offers, acquisition=Acquisition.SPOT)
+    assert spot.gpus_per_instance == 1 and spot.usd_per_gpu_hour == 2.2
+    community = by(offers, instance_type="runpod-community-NVIDIA H100 80GB HBM3 x1")[0]
+    assert community.usd_per_gpu_hour == 2.69 and community.available is False  # sizes above its max aren't offered
+    assert not by(offers, instance_type="runpod-community-NVIDIA H100 80GB HBM3 x2")
+
+
+def test_runpod_skips_closed_tiers_partitions_and_unmodeled_cards():
+    offers = runpod.parse(raw("runpod.json"), snapshot_id="price:r", retrieved_at=AT)
+    mi300 = by(offers, gpu="MI300X-192GB")
+    assert {o.instance_type.split("-")[1] for o in mi300} == {"secure"}  # its community price is listed, not offered
+    [eight] = [o for o in mi300 if o.gpus_per_instance == 8]
+    assert eight.usd_per_gpu_hour == 2.39 and eight.available is True
+    assert not by(offers, gpu="RTXPro6000-96GB")  # a 24 GB slice of a 96 GB card
+    assert len(offers) == 10  # H100: 4 secure sizes, 1 bid, 1 community size; MI300X: 4 secure sizes
+
+
+def test_runpod_collector_sends_the_key_only_in_a_header_and_asks_for_bids_with_it():
+    seen = []
+
+    def fetch(url, headers):
+        seen.append((url, headers))
+        return b'{"data": {"gpuTypes": []}}'
+
+    collect.SOURCES["runpod"].collect(fetch, collect.CollectConfig())
+    collect.SOURCES["runpod"].collect(fetch, collect.CollectConfig(runpod_api_key="rk-secret"))
+    (anon_url, anon), (keyed_url, keyed) = seen
+    assert "Authorization" not in anon and "minimumBidPrice" not in urllib.parse.unquote(anon_url)
+    assert keyed["Authorization"] == "Bearer rk-secret" and "rk-secret" not in keyed_url
+    assert "minimumBidPrice" in urllib.parse.unquote(keyed_url) and anon["apollo-require-preflight"] == "true"
+    with pytest.raises(RuntimeError, match="runpod: bad"):
+        collect.SOURCES["runpod"].collect(lambda u, h: b'{"errors": [{"message": "bad"}]}', collect.CollectConfig())
 
 
 def test_aws_divides_the_instance_price_by_its_accelerators():

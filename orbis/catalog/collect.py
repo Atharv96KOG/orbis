@@ -25,7 +25,16 @@ from dataclasses import dataclass, field
 from datetime import datetime
 
 from orbis.catalog.open_models import MODELS
-from orbis.catalog.sources import aws, azure, gcp, litellm, openrouter, shadeform
+from orbis.catalog.sources import (
+    aws,
+    azure,
+    gcp,
+    litellm,
+    openrouter,
+    runpod,
+    shadeform,
+    vast,
+)
 from orbis.catalog.types import SnapshotKind
 
 Fetch = Callable[[str, dict[str, str]], bytes]
@@ -43,6 +52,7 @@ class SourceSkipped(Exception):
 class CollectConfig:
     shadeform_api_key: str | None = None
     gcp_api_key: str | None = None
+    runpod_api_key: str | None = None
     aws_regions: tuple[str, ...] = aws.DEFAULT_REGIONS
 
 
@@ -94,6 +104,31 @@ def _shadeform(fetch: Fetch, config: CollectConfig) -> bytes:
     return fetch(shadeform.URL, {"X-API-KEY": config.shadeform_api_key} if config.shadeform_api_key else {})
 
 
+def _vast(fetch: Fetch, config: CollectConfig) -> bytes:
+    def ask(name: str, num_gpus: int | None = None) -> list:
+        url = f"{vast.URL}?{urllib.parse.urlencode({'q': json.dumps(vast.query(name, num_gpus), sort_keys=True)})}"
+        return json.loads(fetch(url, {"Accept": "application/json"})).get("offers", [])
+
+    queries = {}
+    for name in sorted(vast.VAST_NAMES):
+        offers = ask(name)
+        if len(offers) >= vast.PAGE:  # a full page: ask per GPU count so the page cap doesn't hide listings
+            offers = [o for n in vast.GPU_COUNTS for o in ask(name, n)]
+        queries[name] = offers
+    return canonical({"queries": queries})
+
+
+def _runpod(fetch: Fetch, config: CollectConfig) -> bytes:
+    headers = {"Accept": "application/json", "apollo-require-preflight": "true"}
+    if config.runpod_api_key:
+        headers["Authorization"] = f"Bearer {config.runpod_api_key}"
+    url = f"{runpod.URL}?{urllib.parse.urlencode({'query': runpod.query(bool(config.runpod_api_key))})}"
+    answer = json.loads(fetch(url, headers))
+    if answer.get("errors"):
+        raise RuntimeError(f"runpod: {answer['errors'][0].get('message', 'GraphQL error')}")
+    return canonical(answer)
+
+
 def _aws(fetch: Fetch, config: CollectConfig) -> bytes:
     files = {}
     for region in config.aws_regions:
@@ -142,6 +177,8 @@ SOURCES: dict[str, Source] = {s.name: s for s in [
     Source(openrouter.ENDPOINTS_SOURCE, SnapshotKind.MANAGED_ENDPOINTS, _openrouter_endpoints,
            openrouter.parse_endpoints, openrouter.PARSER_VERSION),
     Source(shadeform.SOURCE, SnapshotKind.GPU_OFFERS, _shadeform, shadeform.parse, shadeform.PARSER_VERSION),
+    Source(vast.SOURCE, SnapshotKind.GPU_OFFERS, _vast, vast.parse, vast.PARSER_VERSION),
+    Source(runpod.SOURCE, SnapshotKind.GPU_OFFERS, _runpod, runpod.parse, runpod.PARSER_VERSION),
     Source(aws.SOURCE, SnapshotKind.GPU_OFFERS, _aws, aws.parse, aws.PARSER_VERSION),
     Source(azure.SOURCE, SnapshotKind.GPU_OFFERS, _azure, azure.parse, azure.PARSER_VERSION),
     Source(gcp.SOURCE, SnapshotKind.GPU_OFFERS, _gcp, gcp.parse, gcp.PARSER_VERSION),

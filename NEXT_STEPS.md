@@ -287,7 +287,12 @@ This is the costing report of the current setup, and the answer to *when does a 
 **Prices.**
 - **Sources:**
   - frontier: LiteLLM and OpenRouter
-  - neoclouds: Shadeform
+  - neoclouds: Shadeform, the Vast.ai marketplace (median reliable listing per device and GPU count, no key), and RunPod pods (live stock per pod size, no key; spot bids with `ORBIS_RUNPOD_API_KEY`)
+  - `GET /api/prices/gpu-market`: where to rent a device, every source side by side, machines free to rent now first
+  - `ORBIS_PRICE_REFRESH_HOURS`: a scheduled refresh of every source
+  - marketplace GPUs (Vast.ai, RunPod Community Cloud) are flagged as individual hosts, never "your infrastructure", and left out under `no_marketplace_hosts`, `data_in_own_account`, required certifications or zero retention
+  - `GET /api/projects/{id}/backup-plan`: up to three backup providers for the sized deployment's GPU, free to rent first, plus a SkyPilot service file that starts on the first with free machines
+  - Kubernetes output: KEDA queue-length autoscaling (can scale to zero), Prometheus scrape annotations, GPU tolerations, and a Karpenter NodePool on AWS
   - hyperscalers: AWS and Azure retail, and GCP with `ORBIS_GCP_API_KEY`
   - per-provider endpoints: OpenRouter
   - dated seeds for serverless, TPU and purchase quotes

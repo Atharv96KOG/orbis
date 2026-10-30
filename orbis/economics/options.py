@@ -72,7 +72,7 @@ def _rank(o: GpuOffer) -> tuple[bool, float]:
 
 def cheapest_offers(offers: list[GpuOffer], a: Assumptions) -> dict[tuple[str, str, Acquisition], list[GpuOffer]]:
     """Per (provider, device, acquisition), the cheapest allowed offer of each instance size, smallest first;
-    available capacity preferred over capacity the source says is sold out, at any price. Sizes are kept apart
+    available capacity preferred over capacity the source says is all rented right now, at any price. Sizes are kept apart
     because a config needing tensor parallelism over 8 GPUs can't run on the 1-GPU instance that is often
     the cheapest per GPU: offer_for picks per config."""
     best: dict[tuple[str, str, Acquisition, int], GpuOffer] = {}

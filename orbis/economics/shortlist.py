@@ -302,7 +302,7 @@ def build(w: Workload, frontier_model: str | None, price: ReconciledPrice | None
             c.notes.append(f"support for {', '.join(n for n in usage.needs if n != 'vision')} isn't confirmed for "
                            "this option")
             c.unconfirmed = True
-        c.data_policy = data_policy.assess(c.kind, c.provider, a, acquisition=c.acquisition)
+        c.data_policy = data_policy.assess(c.kind, c.provider, a, acquisition=c.acquisition, hardware=c.hardware)
     failing = [c for c in pool if c.data_policy["status"] == data_policy.FAILS]
     if failing:
         notes.append(f"{len(failing)} options left out: their providers' data terms don't meet your requirements "

@@ -352,7 +352,9 @@
   const HOSTING_QUESTIONS = [
     ["own_weights", "We serve fine-tuned or custom weights", "No hosted endpoint offers your weights."],
     ["data_in_own_account", "Prompts and outputs must stay in our own cloud account", "Rules out every third-party endpoint."],
-    ["dedicated_capacity", "We need dedicated capacity", "No shared rate limits; capacity and latency you control."]];
+    ["dedicated_capacity", "We need dedicated capacity", "No shared rate limits; capacity and latency you control."],
+    ["no_marketplace_hosts", "Our data can't run on machines owned by individual hosts",
+      "Rules out GPU marketplaces (Vast.ai, RunPod Community Cloud), where the host controls the machine."]];
   async function hostingPanel(byStage) {
     const { assumptions } = await api(`/api/projects/${served.project.id}/assumptions`);
     const boxes = HOSTING_QUESTIONS.map(([key, label, sub]) => {
@@ -361,6 +363,9 @@
         el("span", {}, el("strong", { text: label }), el("span", { class: "rt-sub", text: ` ${sub}` })))];
     });
     const any = HOSTING_QUESTIONS.some(([k]) => assumptions[k]);
+    const noEndpoints = HOSTING_QUESTIONS.some(([k]) => k !== "no_marketplace_hosts" && assumptions[k]);
+    const ruledOut = [noEndpoints ? "hosted endpoints" : null, assumptions.no_marketplace_hosts ? "marketplace hosts" : null]
+      .filter(Boolean).join(" and ");
     const save = async () => {
       const body = {};
       for (const k of assumptions.overridden || []) body[k] = assumptions[k];  // keep what was set before
@@ -372,7 +377,7 @@
       } catch (err) { toast(err.message); }
     };
     return el("details", { class: "bill section-details", open: any || null },
-      el("summary", {}, chevron(), el("span", { text: any ? "Where it may run: hosted endpoints ruled out" : "Where it may run: anywhere, hosted endpoints allowed" })),
+      el("summary", {}, chevron(), el("span", { text: any ? `Where it may run: ${ruledOut} ruled out` : "Where it may run: anywhere, hosted endpoints allowed" })),
       el("p", { class: "phase-note", text: "Hosted per-token endpoints are usually cheapest. These are the reasons a team runs its own GPUs anyway; tick any that apply and the recommendation follows." }),
       ...boxes.map((b) => b[2]),
       el("div", { class: "rt-controls" }, el("button", { class: "button small", type: "button", onclick: save }, "Save and re-assess")));
@@ -464,6 +469,66 @@
           c.features_unconfirmed ? el("span", { class: "pill warn", title: (c.notes || []).find((n) => n.startsWith("support for")) || "", text: "feature support unconfirmed" }) : null,
           c.stale_prices ? el("span", { class: "pill warn", text: "stale prices" }) : null),
         details));
+  }
+
+  // Where the shortlist's GPUs can be rented today: every rent offer the price sources hold (Vast.ai, RunPod,
+  // Shadeform's neoclouds, the hyperscalers), in-stock first, from GET /api/prices/gpu-market.
+  const GPU_HOSTS = { vastai: "Vast.ai", runpod: "RunPod", lambdalabs: "Lambda", aws: "AWS", azure: "Azure", gcp: "Google Cloud" };
+  const MARKET_ACQ = [["", "On-demand and spot"], ["on_demand", "On-demand"], ["spot", "Spot (interruptible)"],
+    ["reserved_1y", "Reserved 1 year"], ["reserved_3y", "Reserved 3 years"]];
+  const perHour = (v) => `$${v < 10 ? v.toFixed(2) : v.toFixed(0)}`;
+
+  function gpuMarketPanel(shortlist) {
+    const used = [...new Set(shortlist.groups.flatMap((g) => g.candidates.flatMap((c) => (c.hardware || []).map((h) => h.gpu))))];
+    const rec = shortlist.groups.map((g) => g.candidates.find((c) => g.recommendation && c.id === g.recommendation.candidate_id)).find(Boolean);
+    const state = { gpu: ((rec && rec.hardware) || [])[0]?.gpu || used[0] || "A100-80GB", gpus: "", acquisition: "", in_stock: false };
+    const body = el("div", { class: "market-body" }, el("p", { class: "phase-note", text: "Loading GPU prices…" }));
+    const gpuSelect = el("select", { class: "field", "aria-label": "GPU" });
+    const draw = async () => {
+      const q = new URLSearchParams({ gpu: state.gpu, limit: "10" });
+      if (state.gpus) q.set("gpus", state.gpus);
+      if (state.acquisition) q.set("acquisition", state.acquisition);
+      if (state.in_stock) q.set("in_stock", "true");
+      try {
+        const { gpus } = await api(`/api/prices/gpu-market?${q}`);
+        const m = gpus[0];
+        if (!m) { body.replaceChildren(el("p", { class: "phase-note", text: "No rent offers match. Try another size or pricing, or refresh prices." })); return; }
+        const best = m.cheapest_in_stock;
+        body.replaceChildren(
+          el("p", { class: "group-summary" }, el("strong", { text: `${m.offers} offers from ${m.providers.length} providers` }),
+            ` · ${m.in_stock} free to rent now · ${perHour(m.usd_per_gpu_hour.p10)}–${perHour(m.usd_per_gpu_hour.p90)} per GPU-hour (median ${perHour(m.usd_per_gpu_hour.p50)})`,
+            best ? el("span", {}, " · cheapest you can rent now: ", el("strong", { text: `${GPU_HOSTS[best.provider] || best.provider} ${perHour(best.usd_per_gpu_hour)}` })) : ""),
+          el("table", { class: "bill-table market-table" },
+            el("thead", {}, el("tr", {}, ["Provider", "Machine", "Pricing", "Per GPU-hour", "Machine per month", "Can you rent it now?"].map((h) => el("th", { scope: "col", text: h })))),
+            el("tbody", {}, m.top.map((o) => el("tr", { title: o.notes || "" },
+              el("th", { scope: "row" }, el("strong", { text: GPU_HOSTS[o.provider] || o.provider })),
+              el("td", { translate: "no", text: `${o.gpus_per_instance}× · ${o.instance_type}` }),
+              el("td", { text: ACQ_WORDS[o.acquisition] || o.acquisition }),
+              el("td", { class: "num", text: perHour(o.usd_per_gpu_hour) }),
+              el("td", { class: "num", text: usd(o.usd_per_instance_month) }),
+              el("td", {}, o.available === false ? el("span", { class: "pill warn", text: "all rented right now", title: "Every machine of this type is being used by other customers right now. The provider still offers it: check again later, or pick another." })
+                : o.available ? el("span", { class: "pill good", text: "free to rent now" }) : el("span", { class: "pill neutral", text: "not reported" }),
+                o.stale ? el("span", { class: "pill warn", text: "stale" }) : null))))),
+          el("p", { class: "bill-note", text: "Prices per GPU-hour for a whole machine of that size, from each source's latest snapshot. Vast.ai is the median of reliable host listings; RunPod reports live how many are free to rent for each machine size. Hover a row for its source notes." }));
+      } catch (err) { body.replaceChildren(el("p", { class: "phase-note", text: err.message })); }
+    };
+    api("/api/prices/gpu-market?limit=1").then(({ gpus }) => {
+      const all = gpus.map((g) => g.gpu).sort();
+      const order = [...used.filter((g) => all.includes(g)), ...all.filter((g) => !used.includes(g))];
+      if (!order.includes(state.gpu) && order.length) state.gpu = order[0];
+      gpuSelect.replaceChildren(...order.map((g) => el("option", { value: g, text: used.includes(g) ? `${g} (on the shortlist)` : g, selected: g === state.gpu ? true : null })));
+      draw();
+    }).catch((err) => body.replaceChildren(el("p", { class: "phase-note", text: err.message })));
+    gpuSelect.addEventListener("change", (e) => { state.gpu = e.target.value; draw(); });
+    const sizeSelect = el("select", { class: "field", "aria-label": "GPUs per machine", onchange: (e) => { state.gpus = e.target.value; draw(); } },
+      [["", "Any machine size"], ["1", "1 GPU"], ["2", "2 GPUs"], ["4", "4 GPUs"], ["8", "8 GPUs"]].map(([v, t]) => el("option", { value: v, text: t })));
+    const acqSelect = el("select", { class: "field", "aria-label": "Pricing", onchange: (e) => { state.acquisition = e.target.value; draw(); } },
+      MARKET_ACQ.map(([v, t]) => el("option", { value: v, text: t })));
+    const stock = el("input", { type: "checkbox", id: "market-in-stock", onchange: (e) => { state.in_stock = e.target.checked; draw(); } });
+    return el("div", { class: "market" },
+      el("div", { class: "toolbar" }, gpuSelect, sizeSelect, acqSelect,
+        el("label", { class: "check-row", for: "market-in-stock" }, stock, el("span", { text: "Only machines free to rent now" }))),
+      body);
   }
 
   function billTable(bill) {

@@ -262,6 +262,7 @@
       decision ? el("div", { class: "span-6" }, decision) : null,
       pvCard("Every way out, by monthly cost", g.workload ? plain(g.workload) : null, el("div", {}, tabs, pvLadder(rows),
         el("div", { class: "pv-key" }, el("span", { class: "k hot", text: "recommended" }), el("span", { class: "k ink", text: "today" }), el("span", { class: "k whisker", text: "likely range" }))), 4),
+      pvCard("Where to rent these GPUs", "Vast.ai · RunPod · every price source, free-to-rent first", gpuMarketPanel(sl), 6),
       hvo && hvo.available ? pvCard("Hosted or your own GPUs?", null, el("div", { class: "pv-versus" },
         el("div", { class: "pv-vs hot" }, el("small", { text: "Hosted" }), el("b", { text: usdk(hvo.hosted.usd_per_month) }), el("span", { text: hvo.hosted.candidate })),
         el("div", { class: "pv-vs" }, el("small", { text: "Your own GPUs" }), el("b", { text: usdk(hvo.own.usd_per_month) }), el("span", { text: plain(hvo.own.candidate) })),
@@ -361,6 +362,48 @@
       bar, panel, L.note ? el("p", { class: "pv-qs-note", text: plain(L.note) }) : null), 6);
   }
 
+  // GPUs run out: the locked provider, then up to three backups for the same GPU, and a SkyPilot file that starts
+  // the replicas on the first with free machines (GET /api/projects/{id}/backup-plan, from today's prices).
+  function pvBackupPlan() {
+    const body = el("div", { class: "market" }, el("p", { class: "phase-note", text: "Checking which providers have free machines…" }));
+    const rentable = (c) => (c.available === false ? el("span", { class: "pill warn", text: "all rented right now" })
+      : c.available ? el("span", { class: "pill good", text: "free to rent now" }) : el("span", { class: "pill neutral", text: "not reported" }));
+    api(`/api/projects/${served.project.id}/backup-plan`).then(({ plan, reason }) => {
+      if (!plan) { body.replaceChildren(el("p", { class: "phase-note", text: plain(reason || "No backup plan yet.") })); return; }
+      const rows = [...(plan.primary ? [["Main", plan.primary]] : []), ...plan.backups.map((b, i) => [`Backup ${i + 1}`, b])];
+      const yaml = plan.skypilot_yaml;
+      body.replaceChildren(
+        rows.length ? el("table", { class: "bill-table market-table" },
+          el("thead", {}, el("tr", {}, ["", "Provider", "Machine", "Pricing", "Per GPU-hour", "All replicas, per hour", "Full time, per month", "Can you rent it now?"]
+            .map((h) => el("th", { scope: "col", text: h })))),
+          el("tbody", {}, rows.map(([role, c]) => el("tr", { title: [c.notes, c.data && c.data.summary].filter(Boolean).join(" · ") },
+            el("th", { scope: "row" }, el("strong", { text: role })),
+            el("td", {}, el("strong", { text: GPU_HOSTS[c.provider] || c.provider })),
+            el("td", { translate: "no", text: `${c.machines} × ${c.instance_type}` }),
+            el("td", { text: ACQ_WORDS[c.acquisition] || c.acquisition }),
+            el("td", { class: "num", text: `$${c.usd_per_gpu_hour.toFixed(2)}` }),
+            el("td", { class: "num", text: usd(c.usd_per_hour_all_running) }),
+            el("td", { class: "num", text: c.usd_per_month_full_time == null ? "only while busy" : usd(c.usd_per_month_full_time) }),
+            el("td", {}, rentable(c), c.stale ? el("span", { class: "pill warn", text: "old price" }) : null,
+              c.data && c.data.basis === "marketplace host" ? el("span", { class: "pill warn", title: c.data.summary, text: "individual host" }) : null)))))
+          : null,
+        ...(plan.notes || []).map((n) => el("p", { class: "bill-note", text: plain(n.charAt(0).toUpperCase() + n.slice(1)) + "." })),
+        yaml ? el("div", { class: "pv-qs-head" },
+          el("div", {}, el("strong", { text: "SkyPilot file" }),
+            el("p", { text: "Starts the replicas on the first provider above with free machines, and moves down the list when one is full." })),
+          el("div", { class: "pv-qs-actions" },
+            el("button", { class: "button small", type: "button", onclick: () => copyText(yaml).then(() => toast("SkyPilot file copied")) },
+              icon("0 0 16 16", "", "M5.5 5.5h7v7h-7ZM3.5 10.5v-7h7"), "Copy"),
+            el("button", { class: "button small", type: "button", onclick: () => {
+              const a = el("a", { href: URL.createObjectURL(new Blob([yaml], { type: "text/yaml" })), download: "orbis-backup.yaml" });
+              document.body.append(a); a.click(); a.remove(); setTimeout(() => URL.revokeObjectURL(a.href), 1000);
+            } }, icon("0 0 16 16", "", "M8 2.5v8M4.5 7 8 10.5 11.5 7M3 13h10"), "orbis-backup.yaml"))) : null,
+        yaml ? el("pre", { class: "pv-qs-code", translate: "no" }, el("code", { text: yaml })) : null,
+        el("p", { class: "bill-note", text: "A rented machine bills every hour it's on; serverless bills only while it works. Free-to-rent status is from each source's latest check and changes by the hour." }));
+    }).catch((err) => body.replaceChildren(el("p", { class: "phase-note", text: err.message })));
+    return pvCard("Backup plan: if your GPU has no free machines", "same GPU, other providers, free-to-rent first", body, 6);
+  }
+
   function pvSize(bundle) {
     const res = bundle.simulation && bundle.simulation.result;
     if (!res) return pvEmpty("Run Simulated to size and configure the locked option.");
@@ -391,6 +434,7 @@
         { label: "Batch limit", value: String(dep.per_replica ? dep.per_replica.max_batch : "n/a"), sub: "sequences per replica" },
       ]),
       dep.launch ? pvQuickStart(dep, res) : null,
+      pvBackupPlan(),
       (res.scenarios || []).length ? pvCard("Sized for", "replicas and cost as traffic changes", pvBars(res.scenarios.map((x) => ({
         label: x.label, sub: `${x.safe_replicas} replicas · ${x.gpus} GPUs`, value: x.cost_usd_per_month.p50, tone: "ink", text: usdk(x.cost_usd_per_month.p50) }))), 6) : null);
   }

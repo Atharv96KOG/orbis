@@ -97,6 +97,7 @@ class Assumptions:
     own_weights: bool = False          # fine-tuned or custom weights no hosted endpoint serves
     data_in_own_account: bool = False  # prompts and outputs must stay inside the customer's own cloud account
     dedicated_capacity: bool = False   # no shared rate limits; capacity and latency the customer controls
+    no_marketplace_hosts: bool = False  # no machines individual hosts own (Vast.ai, RunPod Community Cloud)
     # quality: what kind of work the public-preference prior is read on, and an optional floor
     quality_focus: str = "overall"  # overall | coding | hard_prompts | instruction_following | math | longer_query
     quality_capabilities: tuple[str, ...] = ()  # benchmark tags a quality verdict counts; empty: chosen from the

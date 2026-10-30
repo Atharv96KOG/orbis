@@ -108,7 +108,17 @@ def test_launch_flags_match_the_setting_and_explain_themselves():
     cmds = launch.commands(MODEL, flags, gpu="L40S-48GB", tp=1, replicas=5, instance_type="g6e.12xlarge",
                            gpus_per_instance=4, autoscale_min=2)
     assert cmds["vllm"].startswith(f"vllm serve {MODEL.hf_id}") and "--max-num-seqs 48" in cmds["vllm"]
-    assert "replicas: 5" in cmds["kubernetes"] and "minReplicas: 2" in cmds["kubernetes"]
+    k8s = cmds["kubernetes"]
+    assert "replicas: 5" in k8s and "minReplicaCount: 2" in k8s and "maxReplicaCount: 5" in k8s
+    assert "kind: ScaledObject" in k8s and f'model_name="{MODEL.hf_id}"' in k8s
+    assert "prometheus.io/scrape" in k8s and "key: nvidia.com/gpu, operator: Exists" in k8s
+    assert "NodePool" not in k8s and "node autoscaling" in k8s  # not AWS: say how, don't guess the cloud
+    aws = launch.commands(MODEL, flags, gpu="L40S-48GB", tp=1, replicas=5, instance_type="g6e.12xlarge",
+                          gpus_per_instance=4, autoscale_min=2, provider="aws")["kubernetes"]
+    assert "kind: NodePool" in aws and '"g6e.12xlarge"' in aws and "nvidia.com/gpu: 5" in aws
+    fixed = launch.commands(MODEL, flags, gpu="L40S-48GB", tp=1, replicas=5, instance_type="g6e.12xlarge",
+                            gpus_per_instance=4)["kubernetes"]
+    assert "ScaledObject" not in fixed and "NodePool" not in fixed  # a fixed fleet doesn't scale
     assert cmds["fleet"] == {"instance_type": "g6e.12xlarge", "instances": 2, "replicas_per_instance": 4,
                              "autoscaling_group": {"min": 1, "max": 2}}
     assert "--gpus all" in cmds["docker"] and "vllm/vllm-openai" in cmds["docker"]

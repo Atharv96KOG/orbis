@@ -1,0 +1,20 @@
+{"queries": {
+  "A100 SXM4": [
+    {"id": 101, "gpu_name": "A100 SXM4", "num_gpus": 4, "gpu_ram": 81920, "dph_total": 2.404, "min_bid": 1.868, "rentable": true, "rented": false, "reliability2": 0.9971, "geolocation": "Sweden, SE", "hosting_type": 1},
+    {"id": 102, "gpu_name": "A100 SXM4", "num_gpus": 4, "gpu_ram": 81920, "dph_total": 3.948, "min_bid": 2.668, "rentable": true, "rented": false, "reliability2": 0.9902, "geolocation": "Texas, US", "hosting_type": 0},
+    {"id": 103, "gpu_name": "A100 SXM4", "num_gpus": 4, "gpu_ram": 81920, "dph_total": 6.484, "min_bid": 7.000, "rentable": true, "rented": false, "reliability2": 0.9855, "geolocation": "Quebec, CA", "hosting_type": 0},
+    {"id": 104, "gpu_name": "A100 SXM4", "num_gpus": 4, "gpu_ram": 81920, "dph_total": 1.100, "min_bid": 0.500, "rentable": true, "rented": false, "reliability2": 0.81, "geolocation": "Texas, US", "hosting_type": 0},
+    {"id": 105, "gpu_name": "A100 SXM4", "num_gpus": 1, "gpu_ram": 40960, "dph_total": 0.402, "min_bid": 0.214, "rentable": true, "rented": false, "reliability2": 0.9921, "geolocation": "Ohio, US", "hosting_type": 0}
+  ],
+  "A800 PCIE": [
+    {"id": 201, "gpu_name": "A800 PCIE", "num_gpus": 4, "gpu_ram": 81920, "dph_total": 1.921, "min_bid": 1.201, "rentable": true, "rented": false, "reliability2": 0.9963, "geolocation": "Hong Kong, HK", "hosting_type": 1},
+    {"id": 202, "gpu_name": "A800 PCIE", "num_gpus": 4, "gpu_ram": 81920, "dph_total": 2.100, "min_bid": 1.400, "rentable": false, "rented": false, "reliability2": 0.9963, "geolocation": "Hong Kong, HK", "hosting_type": 1}
+  ],
+  "H100 SXM": [
+    {"id": 301, "gpu_name": "H100 SXM", "num_gpus": 8, "gpu_ram": 81559, "dph_total": 19.208, "min_bid": 12.004, "rentable": true, "rented": false, "reliability2": 0.9989, "geolocation": "Virginia, US", "hosting_type": 1},
+    {"id": 301, "gpu_name": "H100 SXM", "num_gpus": 8, "gpu_ram": 81559, "dph_total": 19.208, "min_bid": 12.004, "rentable": true, "rented": false, "reliability2": 0.9989, "geolocation": "Virginia, US", "hosting_type": 1}
+  ],
+  "CMP 170HX": [
+    {"id": 401, "gpu_name": "CMP 170HX", "num_gpus": 4, "gpu_ram": 8192, "dph_total": 1.772, "min_bid": 0.900, "rentable": true, "rented": false, "reliability2": 0.9902, "geolocation": "Poland, PL", "hosting_type": 0}
+  ]
+}}

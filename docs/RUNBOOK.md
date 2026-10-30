@@ -117,6 +117,24 @@ It prints one line per price source, e.g. `litellm  ok  2143 records`. A source 
 needs a key, like GCP's `ORBIS_GCP_API_KEY`) is reported, and the others are still stored. Run it again whenever you
 want fresher prices. Each refresh is a new dated snapshot, and runs record which snapshot they used.
 
+To refresh one source, name it: `python -m orbis.platform.pricing refresh vastai runpod`. Neither needs a key. Vast.ai
+makes about 20 requests and takes about 20 seconds. RunPod makes one request and reports live stock for each pod size;
+with `ORBIS_RUNPOD_API_KEY` set it adds interruptible (spot) bids.
+
+To keep prices fresh without thinking about it, start the server with `ORBIS_PRICE_REFRESH_HOURS=24`. It then keeps one
+refresh of every source scheduled.
+
+To see where a GPU is cheapest to rent right now, across every source, with in-stock offers first:
+
+```sh
+curl -s 'http://127.0.0.1:8008/api/prices/gpu-market?gpu=A100-80GB&gpus=4&in_stock=true' | python -m json.tool
+```
+
+Leave out `gpu` for every device, add `acquisition=on_demand` (or `spot`, `serverless`, `reserved_1y`) to narrow it.
+
+If every source fails with `CERTIFICATE_VERIFY_FAILED` on macOS, your Python (the python.org installer) has no CA
+certificates. Run `export SSL_CERT_FILE="$(python -m certifi)"` before refreshing and before `./orbis-serve`.
+
 If you set `ORBIS_DATABASE_URL` in step 3, set it to the same value here.
 
 ---
@@ -341,6 +359,8 @@ Set these as environment variables **before** `./orbis-serve`. A change needs a 
 | `ORBIS_SEMGREP` | `semgrep` on `PATH` | Semgrep installed elsewhere |
 | `ORBIS_SCAN_DIR` | the system temp directory | where Discovery's private workspaces are made |
 | `ORBIS_GCP_API_KEY` | none | to include Google Cloud GPU prices in the price refresh |
+| `ORBIS_RUNPOD_API_KEY` | none | to add RunPod's interruptible (spot) bids; sent only in a header, never in a URL |
+| `ORBIS_PRICE_REFRESH_HOURS` | `0` (off) | refresh every price source on a schedule, e.g. `24` |
 | `ORBIS_VIDUR_DIR`, `ORBIS_VIDUR_PYTHON` | none | Vidur simulations in phase 6 |
 | `ORBIS_LLMSERVINGSIM_DIR`, `ORBIS_LLMSERVINGSIM_CONTAINER` | none, `servingsim` | LLMServingSim simulations for mixture-of-experts models |
 | `ORBIS_ALERT_WEBHOOK_URL` | none | drift alerts posted to a webhook |

@@ -1104,6 +1104,15 @@ details.bill > :not(summary) { margin-top: 8px; }
 .bill-why { display: block; margin-top: 1px; color: var(--ink-3); font-size: 11.5px; }
 .bill-total th, .bill-total td { border-top: 1px solid var(--ink-3); font-weight: 600; }
 .bill-note { max-width: 72ch; color: var(--ink-3); font-size: 12px; }
+.market .toolbar { justify-content: flex-start; margin: 0 0 10px; }
+.market .group-summary { margin: 0 0 6px; }
+.market .pv-qs-head { margin-top: 18px; }
+.market-table { max-width: none; }
+.market-table thead th { color: var(--ink-3); font-size: 11.5px; font-weight: 600; border-top: 0; white-space: nowrap; }
+.market-table th, .market-table td { padding: 7px 14px 7px 0; }
+.market-table td:nth-child(2) { color: var(--ink-2); overflow-wrap: anywhere; }
+.market-table td:nth-child(3), .market-table td:last-child { white-space: nowrap; }
+.market-table td:last-child .pill + .pill { margin-left: 4px; }
 .bill-note a { color: var(--accent-text); }
 
 

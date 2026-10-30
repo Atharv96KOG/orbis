@@ -18,8 +18,13 @@ and load() re-parses exactly those (each checked against its SHA-256). So a
 run prices with the same numbers however often it's regenerated, and newer
 snapshots only reach runs started after them.
 
+With ORBIS_PRICE_REFRESH_HOURS set, the server keeps one scheduled refresh of
+every source queued, so prices don't go stale while nobody refreshes them.
+
   POST /api/prices/refresh     queue a refresh job (optionally for some sources)
   GET  /api/prices/snapshots   the latest snapshot of each source, and its age
+  GET  /api/prices/gpu-market  where to rent a GPU: every rent offer per device, cheapest and in-stock first
+                               (?gpu=A100-80GB&gpus=4&acquisition=on_demand&in_stock=true)
 
   python -m orbis.platform.pricing refresh [SOURCE ...]   refresh now, from the command line
 """
@@ -32,20 +37,22 @@ import sys
 import uuid
 from collections.abc import Iterable
 from datetime import datetime, timedelta
-from typing import Any
+from typing import Annotated, Any
 
-from fastapi import FastAPI, HTTPException
+from fastapi import FastAPI, HTTPException, Query
 from pydantic import BaseModel
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
-from orbis.catalog import collect
+from orbis.catalog import collect, market
 from orbis.catalog.collect import CollectConfig, Fetch, SourceSkipped
+from orbis.catalog.gpus import SPECS
 from orbis.catalog.sources import seed
-from orbis.catalog.types import SnapshotKind
+from orbis.catalog.types import Acquisition, SnapshotKind
+from orbis.connect import secrets as secret_registry
 from orbis.platform import jobs
 from orbis.platform.db import utcnow
-from orbis.platform.models import PriceSnapshot
+from orbis.platform.models import Job, JobStatus, PriceSnapshot
 from orbis.platform.objectstore import ObjectStore
 from orbis.platform.settings import Settings
 
@@ -62,11 +69,16 @@ class PricingError(ValueError):
 
 
 def configure(settings: Settings, env=os.environ) -> None:
-    """Read the optional collector settings: ORBIS_SHADEFORM_API_KEY, ORBIS_GCP_API_KEY, and
-    ORBIS_AWS_PRICE_REGIONS (AWS region names, ';'-separated, e.g. "US East (N. Virginia);EU (Ireland)")."""
+    """Read the optional collector settings: ORBIS_SHADEFORM_API_KEY, ORBIS_GCP_API_KEY, ORBIS_RUNPOD_API_KEY (adds
+    RunPod's interruptible bids), and ORBIS_AWS_PRICE_REGIONS (AWS region names, ';'-separated, e.g.
+    "US East (N. Virginia);EU (Ireland)")."""
     regions = tuple(r.strip() for r in env.get("ORBIS_AWS_PRICE_REGIONS", "").split(";") if r.strip())
+    runpod_key = env.get("ORBIS_RUNPOD_API_KEY") or None
+    if runpod_key:
+        secret_registry.register(runpod_key)
     _config["collect"] = CollectConfig(shadeform_api_key=env.get("ORBIS_SHADEFORM_API_KEY") or None,
                                        gcp_api_key=env.get("ORBIS_GCP_API_KEY") or None,
+                                       runpod_api_key=runpod_key,
                                        **({"aws_regions": regions} if regions else {}))
 
 
@@ -211,7 +223,29 @@ def snapshot_json(row: PriceSnapshot, now: datetime | None = None) -> dict[str, 
 
 # --- the job and the API --------------------------------------------------------------
 
-@jobs.handler(JOB)
+def schedule_refresh(session: Session, every_hours: float, *, now: datetime | None = None) -> Job:
+    """Queue the next scheduled refresh of every source, unless one is already waiting: `every_hours` after the
+    newest GPU-offer snapshot, or now if there is none or that time has passed."""
+    now = now or utcnow()
+    for job in session.scalars(select(Job).where(Job.kind == JOB, Job.status == JobStatus.QUEUED)):
+        if (job.payload or {}).get("every_hours"):
+            return job
+    newest = max((r.retrieved_at for r in latest(session, [SnapshotKind.GPU_OFFERS])
+                  if not r.source.startswith("seed:")), default=None)
+    job = jobs.enqueue(session, JOB, {"sources": None, "every_hours": every_hours}, max_attempts=1)
+    job.run_after = max(now, newest + timedelta(hours=every_hours)) if newest else now
+    return job
+
+
+def _schedule_next(session: Session, job: Job) -> None:
+    """A scheduled refresh queues its successor when it's claimed, in that transaction, so the schedule goes on
+    whatever this one does: fails, or its worker dies."""
+    hours = (job.payload or {}).get("every_hours")
+    if hours:
+        schedule_refresh(session, hours).run_after = utcnow() + timedelta(hours=hours)
+
+
+@jobs.handler(JOB, on_start=_schedule_next)
 def _refresh_job(ctx: jobs.JobContext, payload: dict) -> dict:
     if ctx.store is None:
         raise PricingError("refreshing prices needs an object store")
@@ -246,6 +280,18 @@ def register_routes(app: FastAPI, *, DB, CurrentUser, own_project, store: Object
         now = utcnow()
         return {"snapshots": [snapshot_json(r, now) for r in latest(session, ok_only=False)],
                 "sources": sorted(collect.SOURCES), "max_age_days": MAX_AGE_DAYS}
+
+    @app.get("/api/prices/gpu-market")
+    def gpu_market(user: CurrentUser, session: DB, gpu: str | None = None,
+                   gpus: Annotated[int | None, Query(ge=1, le=16)] = None,
+                   acquisition: Acquisition | None = None, in_stock: bool = False,
+                   limit: Annotated[int, Query(ge=1, le=100)] = 10):
+        if gpu is not None and gpu not in SPECS:
+            raise HTTPException(422, f"Unknown GPU {gpu!r}; known: {', '.join(sorted(SPECS))}")
+        offers = load(session, store, pin(session, store, [SnapshotKind.GPU_OFFERS]), SnapshotKind.GPU_OFFERS)
+        session.commit()
+        return market.market(offers, now=utcnow(), max_age_days=MAX_AGE_DAYS, gpu=gpu, gpus=gpus,
+                             acquisition=acquisition, in_stock=in_stock, limit=limit)
 
 
 def main(argv: list[str] | None = None) -> int:

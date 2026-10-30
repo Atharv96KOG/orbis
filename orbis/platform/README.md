@@ -243,7 +243,11 @@ unknown terms are flagged.
 
 `python -m orbis.platform.pricing refresh` refreshes prices from the command
 line. Sources: LiteLLM's price map, OpenRouter (models and per-provider
-endpoints), Shadeform, AWS and Azure list prices, GCP with
+endpoints), Shadeform, the Vast.ai marketplace (the median reliable listing per
+device and GPU count), RunPod pods (Secure and Community Cloud, live stock per
+pod size; `GET /api/prices/gpu-market` compares them per device, and
+`GET /api/projects/{id}/backup-plan` names backup providers and writes a SkyPilot
+file for the sized deployment), AWS and Azure list prices, GCP with
 `ORBIS_GCP_API_KEY`, and dated seeds (serverless GPUs, TPU, and purchase quotes,
 labeled unverified).
 

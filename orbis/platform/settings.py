@@ -30,8 +30,12 @@ Repository access and Discovery (orbis.platform.sources, orbis.platform.discover
   ORBIS_SEMGREP                     the Semgrep binary; default `semgrep` on PATH
   ORBIS_SCAN_DIR                    where scan workspaces are made; default the system temp dir
 
+Prices (orbis.platform.pricing):
+  ORBIS_PRICE_REFRESH_HOURS  refresh every price source on a schedule, every this many hours (24 is a good
+                             start); default 0, off: prices are refreshed only when asked
+
 Stage 6 (M6), Simulated:
-  ORBIS_VIDUR_DIR     a checkout of github.com/microsoft/vidur (MIT); unset: the stage says it isn't set up
+  ORBIS_VIDUR_DIR    a checkout of github.com/microsoft/vidur (MIT); unset: the stage says it isn't set up
   ORBIS_VIDUR_PYTHON  the Python binary in Vidur's own venv (its README: Python 3.10, its own requirements.txt --
                      not Orbis's interpreter, Vidur's dependencies don't mix with Orbis's)
 
@@ -80,8 +84,11 @@ class Settings:
     llmservingsim_dir: str | None = None
     llmservingsim_container: str = "servingsim"
     alert_webhook_url: str | None = None
+    price_refresh_hours: float = 0.0
 
     def __post_init__(self):
+        if self.price_refresh_hours < 0:
+            raise SettingsError("ORBIS_PRICE_REFRESH_HOURS must be 0 (off) or a positive number of hours")
         if self.worker not in WORKER_MODES:
             raise SettingsError(f"ORBIS_WORKER must be one of {', '.join(WORKER_MODES)}, got {self.worker!r}")
         if self.auth not in AUTH_MODES:
@@ -111,4 +118,14 @@ class Settings:
             llmservingsim_dir=env.get("ORBIS_LLMSERVINGSIM_DIR") or None,
             llmservingsim_container=env.get("ORBIS_LLMSERVINGSIM_CONTAINER") or "servingsim",
             alert_webhook_url=env.get("ORBIS_ALERT_WEBHOOK_URL") or None,
+            price_refresh_hours=_hours(env.get("ORBIS_PRICE_REFRESH_HOURS")),
         )
+
+
+def _hours(value: str | None) -> float:
+    if not value:
+        return 0.0
+    try:
+        return float(value)
+    except ValueError:
+        raise SettingsError(f"ORBIS_PRICE_REFRESH_HOURS must be a number of hours, got {value!r}") from None

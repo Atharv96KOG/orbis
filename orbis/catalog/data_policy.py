@@ -3,6 +3,8 @@ Data handling: what each way of running inference does with the customer's promp
 that meets what the customer requires.
 
   self-hosted on dedicated GPUs   prompts never leave machines the customer controls; retention is theirs
+  marketplace GPUs                Vast.ai, RunPod Community Cloud: an individual host owns the machine. Flagged;
+                                  left out when the customer rules hosts out or needs certifications or zero retention
   serverless GPUs                 the customer's own code on the provider's machines: the platform's logging
                                   terms apply, the model doesn't phone home
   managed endpoints, APIs         the provider's terms: does it train on API data, how long does it keep
@@ -57,10 +59,47 @@ def seed_date(path: Path = SEED) -> str | None:
     return _seed(str(path)).get("retrieved_at")
 
 
-def assess(kind: str, provider: str, a, *, acquisition: str | None = None, path: Path = SEED) -> dict[str, Any]:
+def marketplace_hosts(provider: str, hardware: list[dict[str, Any]] | None = None) -> list[str]:
+    """The GPU marketplaces among an option's machines: there an individual host, not the customer or a cloud
+    provider, owns the hardware and could read what runs on it."""
+    found = []
+    for h in hardware or [{"provider": provider, "instance_type": ""}]:
+        p, inst = str(h.get("provider") or ""), str(h.get("instance_type") or "")
+        if p == "vastai":
+            found.append("Vast.ai")
+        elif p == "runpod" and inst.startswith("runpod-community-"):
+            found.append("RunPod Community Cloud")
+    return sorted(set(found))
+
+
+def _marketplace(hosts: list[str], a) -> dict[str, Any]:
+    fails = []
+    if getattr(a, "no_marketplace_hosts", False):
+        fails.append("you ruled out machines owned by individual hosts")
+    if a.data_in_own_account:
+        fails.append("prompts must stay in your own cloud account")
+    if a.required_certifications:
+        fails.append(f"individual hosts hold none of {', '.join(a.required_certifications)}")
+    if a.require_zero_retention or a.max_retention_days == 0:
+        fails.append("nothing stops a host keeping what passes through its machine")
+    where = " and ".join(hosts)
+    return {"status": FAILS if fails else UNKNOWN,
+            "summary": f"Marketplace GPUs ({where}): an individual host owns the machine and could read prompts on it",
+            "trains_on_api_data": "no", "retention_days": None, "retention": "up to the host",
+            "zero_retention_available": None, "certifications": [], "sources": [],
+            "reasons": fails or [(f"runs on machines {where} hosts own: fine for public or test data, check before "
+                                  "sending customer data")],
+            "basis": "marketplace host"}
+
+
+def assess(kind: str, provider: str, a, *, acquisition: str | None = None,
+           hardware: list[dict[str, Any]] | None = None, path: Path = SEED) -> dict[str, Any]:
     """{status, summary, reasons, ...terms, sources} for one option against the customer's requirements `a`
     (orbis.economics.assumptions.Assumptions)."""
     if kind == "self_host" and acquisition != "serverless":
+        hosts = marketplace_hosts(provider, hardware)
+        if hosts:
+            return _marketplace(hosts, a)
         return {"status": MEETS, "summary": "Your infrastructure: prompts never leave machines you control",
                 "trains_on_api_data": "no", "retention_days": None, "retention": "your own policy",
                 "zero_retention_available": True, "certifications": [], "sources": [], "reasons": [],
